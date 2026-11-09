@@ -1,11 +1,12 @@
 import type { SttApiClient } from "@shared/api-client";
-import type { Folder, SessionInfo } from "@shared/types";
+import type { Folder, FolderSettings, SessionInfo } from "@shared/types";
 import { formatDateTime, plural } from "@shared/utils";
 
 const linkIcon =
   '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
 const STORAGE_KEY = "history-folder";
 const COLLAPSED_KEY = `${STORAGE_KEY}-collapsed`;
+const LINKS_KEY = `${STORAGE_KEY}-links-open`;
 const MAX_FOLDER_DEPTH = 5;
 const FOLDER_MIME = "application/x-rechiv-folder";
 const SESSION_MIME = "application/x-rechiv-session";
@@ -29,6 +30,23 @@ function color(node: HTMLElement, folder: Pick<Folder, "color">) {
   node.style.setProperty("--folder-bg", `var(--speaker-${folder.color}-bg)`);
 }
 
+type SettingsState = {
+  saved: Required<FolderSettings>;
+  draft: Required<FolderSettings>;
+  pending: boolean;
+  saving: boolean;
+  message: string;
+  error: boolean;
+};
+const settingsOf = (folder: Folder): Required<FolderSettings> => ({
+  autoRecord: false,
+  livePanel: false,
+  autoSummary: false,
+  titleTemplate: "",
+  retentionDays: 0,
+  ...folder.settings,
+});
+
 export class HistoryFolders {
   current = "all";
   folders: Folder[] = [];
@@ -44,12 +62,24 @@ export class HistoryFolders {
   private draggedFolder: Folder | null = null;
   private dropTarget: HTMLElement | null = null;
 
+  private drawer: HTMLElement | null = null;
+  private drawerFolder = "";
+  private drawerTrigger: HTMLElement | null = null;
+  private flushTemplate: (() => void) | null = null;
+  private syncDrawer: (() => void) | null = null;
+  private syncLinks: (() => void) | null = null;
+  private settingsStates = new Map<string, SettingsState>();
+  private savingSettings = false;
+  private linksOpen = false;
+  private rulesObserver: ResizeObserver | null = null;
+
   constructor(
     private api: SttApiClient,
     private refresh: () => Promise<void>,
     private interactionChanged: () => void = () => undefined,
   ) {
     try {
+      this.linksOpen = localStorage.getItem(LINKS_KEY) === "1";
       this.current = localStorage.getItem(STORAGE_KEY) || "all";
       const collapsed: unknown = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || "[]");
       if (Array.isArray(collapsed))
@@ -62,12 +92,35 @@ export class HistoryFolders {
       const folder = this.folder(this.current);
       if (folder) this.folderMenu(event.currentTarget as HTMLButtonElement, folder);
     });
+    document.getElementById("folder-settings")?.addEventListener("click", (event) => {
+      const folder = this.folder(this.current);
+      if (!folder) return;
+      if (this.drawer) this.closeDrawer();
+      else this.settingsDrawer(folder, event.currentTarget as HTMLElement);
+    });
+    document.addEventListener(
+      "click",
+      (event) => {
+        const target = event.target as Element;
+        if (
+          this.drawer &&
+          !this.drawer.contains(target) &&
+          !target.closest("#folder-settings, .folder-add-link")
+        )
+          this.closeDrawer();
+      },
+      true,
+    );
     document.addEventListener("click", (event) => {
       const target = event.target as Node;
       if (this.menu && !this.menu.contains(target) && !this.trigger?.contains(target))
         this.closeMenu(false);
     });
     document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && this.drawer && !this.dialog) {
+        event.preventDefault();
+        this.closeDrawer();
+      }
       if (event.key === "Escape" && this.menu) {
         event.preventDefault();
         this.closeMenu();
@@ -153,8 +206,19 @@ export class HistoryFolders {
     }
     this.renderNavigation();
     this.renderHead();
+    if (this.drawer && (!this.folder(this.drawerFolder) || this.current !== this.drawerFolder))
+      this.closeDrawer();
+    const state = this.settingsStates.get(this.drawerFolder);
+    const folder = this.folder(this.drawerFolder);
+    if (folder && state && !state.saving && !state.pending) {
+      state.saved = settingsOf(folder);
+      state.draft = { ...state.saved };
+      this.syncDrawer?.();
+    }
+    this.syncLinks?.();
   }
   private select(id: string, refresh = true) {
+    if (this.drawer) this.closeDrawer();
     this.current = id;
     this.expandAncestors();
     try {
@@ -272,6 +336,16 @@ export class HistoryFolders {
     if (copy) copy.hidden = !!folder;
     const actions = document.getElementById("folder-actions");
     if (actions) actions.hidden = !folder;
+    const settings = document.getElementById("folder-settings");
+    if (settings) {
+      settings.hidden = !folder;
+      settings.setAttribute(
+        "aria-expanded",
+        String(!!this.drawer && this.drawerFolder === folder?.id),
+      );
+      settings.setAttribute("aria-pressed", settings.getAttribute("aria-expanded")!);
+    }
+    this.rulesObserver?.disconnect();
     const banner = document.getElementById("folder-banner");
     if (!banner) return;
     banner.replaceChildren();
@@ -301,28 +375,7 @@ export class HistoryFolders {
           );
         banner.append(subfolders);
       }
-      const rules = element("section", "folder-rules");
-      rules.setAttribute("aria-label", "Правила папки");
-      rules.append(element("span", "rules-label", "↗ Новые записи по ссылке попадают сюда сами"));
-      for (const rule of folder.rules) {
-        const chip = element("span", "folder-rule", rule.url);
-        const remove = button(
-          "×",
-          () =>
-            this.run(async () => {
-              await this.api.deleteFolderRule(folder.id, rule.url);
-            }),
-          "remove-rule",
-        );
-        remove.setAttribute("aria-label", `Удалить правило ${rule.url}`);
-        chip.append(remove);
-        rules.append(chip);
-      }
-      if (!folder.rules.length)
-        rules.append(
-          element("span", "folder-hint", "Правил нет. Включите его в меню «⋯» у созвона."),
-        );
-      banner.append(rules);
+      banner.append(this.rulesBar(folder));
     } else if (this.current === "inbox") {
       banner.append(
         element(
@@ -697,12 +750,6 @@ export class HistoryFolders {
     const menu = this.openMenu(trigger);
     if (!menu) return;
     menu.append(
-      button("Настройки папки", () => {
-        this.closeMenu();
-        this.settingsDialog(folder);
-      }),
-    );
-    menu.append(
       button("Переименовать", () => {
         this.closeMenu();
         this.nameDialog(folder);
@@ -820,28 +867,419 @@ export class HistoryFolders {
     dialog.showModal();
     return dialog;
   }
-  private settingsDialog(folder: Folder) {
-    if (this.dialog) return;
-    const dialog = this.createDialog(
-      `Настройки «${folder.name}»`,
-      document.getElementById("folder-actions") ?? undefined,
+  private rulesBar(folder: Folder) {
+    const bar = element("section", "folder-rules");
+    bar.setAttribute("aria-label", "Ссылки папки");
+    const label = element("span", "rules-label", "Ссылки");
+    if (folder.rules.length)
+      label.append(element("span", "folder-rules-count", String(folder.rules.length)));
+    const chips = element("div", "folder-rules-chips");
+    for (const rule of folder.rules) {
+      const chip = element("span", "folder-rule", rule.url);
+      chip.title = rule.url;
+      chips.append(chip);
+    }
+    if (!folder.rules.length)
+      chips.append(element("span", "folder-hint", "нет — новые записи сюда сами не попадут"));
+    const toggleLinks = () => {
+      this.linksOpen = !this.linksOpen;
+      try {
+        localStorage.setItem(LINKS_KEY, this.linksOpen ? "1" : "0");
+      } catch {
+        /* Хранилище может быть отключено. */
+      }
+      measure();
+    };
+    const more = button("", toggleLinks, "folder-more-links");
+    const toggle = button("⌄", toggleLinks, "folder-links-toggle");
+    const add = button(
+      "+ Ссылка",
+      () => this.settingsDrawer(folder, add, true),
+      "folder-button folder-add-link",
     );
-    dialog.classList.add("folder-settings");
+    const actions = element("div", "folder-links-tools");
+    actions.append(more, add, toggle);
+    bar.append(label, chips, actions);
+    const measure = () => {
+      const items = [...chips.querySelectorAll<HTMLElement>(".folder-rule")];
+      bar.classList.toggle("expanded", this.linksOpen);
+      toggle.setAttribute("aria-expanded", String(this.linksOpen));
+      toggle.setAttribute("aria-label", this.linksOpen ? "Свернуть ссылки" : "Показать все ссылки");
+      for (const chip of items) chip.hidden = false;
+      more.hidden = true;
+      toggle.hidden = !items.length;
+      if (this.linksOpen || !items.length) return;
+      toggle.hidden = !items.some((chip) => chip.scrollWidth > chip.clientWidth + 1);
+      if (chips.scrollWidth <= chips.clientWidth + 1) return;
+      // Резервируем место для кнопок перед скрытием невместившихся ссылок.
+      toggle.hidden = false;
+      more.hidden = false;
+      more.textContent = `ещё ${items.length}`;
+      let hidden = 0;
+      for (let i = items.length - 1; i >= 0 && chips.scrollWidth > chips.clientWidth + 1; i--) {
+        items[i].hidden = true;
+        hidden++;
+      }
+      more.textContent = `ещё ${hidden}`;
+      more.hidden = !hidden;
+      toggle.hidden = !hidden && !items.some((chip) => chip.scrollWidth > chip.clientWidth + 1);
+    };
+    if (typeof ResizeObserver !== "undefined") {
+      this.rulesObserver = new ResizeObserver(measure);
+      this.rulesObserver.observe(bar);
+    }
+    queueMicrotask(() => {
+      if (bar.isConnected) measure();
+    });
+    return bar;
+  }
+  private drawerLinks(id: string) {
+    const section = element("section", "folder-settings-section folder-links-section");
+    const list = element("div", "folder-link-list");
+    const input = element("input", "folder-link-input");
+    input.placeholder = "Вставьте ссылку на созвон";
+    input.setAttribute("aria-label", input.placeholder);
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    const error = element("div", "folder-error");
+    error.id = "folder-link-error";
+    error.setAttribute("aria-live", "polite");
+    input.setAttribute("aria-describedby", error.id);
+    const notice = element("div", "folder-link-notice");
+    notice.setAttribute("aria-live", "polite");
+    let fresh = "";
+    let busy = false;
+    const fail = (err: unknown) => {
+      error.textContent = err instanceof Error ? err.message : String(err);
+    };
+    const render = () => {
+      const folder = this.folder(id);
+      list.replaceChildren();
+      for (const rule of folder?.rules ?? []) {
+        const row = element("div", `folder-link-item${rule.url === fresh ? " fresh" : ""}`);
+        const count = this.sessions.filter(
+          (s) => s.folderId === id && s.callKey === rule.url,
+        ).length;
+        const remove = button(
+          "×",
+          () => {
+            remove.disabled = true;
+            error.textContent = "";
+            void (async () => {
+              try {
+                await this.api.deleteFolderRule(id, rule.url);
+                notice.textContent =
+                  "Ссылка удалена. Созвоны, уже разложенные по ней, остались в папке.";
+                await this.refresh();
+              } catch (err) {
+                fail(err);
+                remove.disabled = false;
+              }
+            })();
+          },
+          "remove-rule",
+        );
+        remove.setAttribute("aria-label", `Удалить ссылку ${rule.url}`);
+        row.append(
+          element("span", "folder-link-url", rule.url),
+          element(
+            "span",
+            "folder-link-count",
+            count ? `${count} ${plural(count, "созвон", "созвона", "созвонов")}` : "ещё не было",
+          ),
+          remove,
+        );
+        list.append(row);
+      }
+      if (!folder?.rules.length)
+        list.append(
+          element(
+            "div",
+            "folder-links-empty",
+            "Ссылок нет. Вставьте ссылку регулярной встречи — дальше записи по ней будут попадать сюда.",
+          ),
+        );
+    };
+    const addLink = async () => {
+      if (busy) return;
+      const raw = input.value.trim();
+      if (!raw) {
+        input.focus();
+        return;
+      }
+      busy = true;
+      add.disabled = true;
+      error.textContent = "";
+      input.removeAttribute("aria-invalid");
+      notice.replaceChildren();
+      const previous = this.folders.map((f) => ({
+        id: f.id,
+        path: this.pathName(f.id),
+        rules: [...f.rules],
+      }));
+      try {
+        const result = await this.api.addFolderRule(id, raw);
+        let normalized = raw;
+        try {
+          const url = new URL(raw.includes("://") ? raw : `https://${raw.replace(/^\/\//, "")}`);
+          normalized =
+            url.host.toLowerCase().replace(/^www\./, "") + url.pathname.replace(/\/+$/, "");
+        } catch {
+          /* Ключ подтверждает сервер. */
+        }
+        const own = previous.find((f) => f.id === id);
+        const key =
+          result.folder.rules.find((r) => r.url === normalized)?.url ??
+          result.folder.rules.find((r) => !own?.rules.some((old) => old.url === r.url))?.url ??
+          normalized;
+        const owner = previous.find((f) => f.rules.some((r) => r.url === key));
+        for (const folder of this.folders) {
+          folder.rules =
+            folder.id === id ? result.folder.rules : folder.rules.filter((r) => r.url !== key);
+        }
+        if (input.value.trim() === raw) input.value = "";
+        fresh = key;
+        notice.append(
+          element(
+            "div",
+            "",
+            owner?.id === id
+              ? "Эта ссылка уже есть в папке."
+              : `Добавлено: ${key}${raw !== key ? " — query, схема и хвостовой «/» не важны" : ""}`,
+          ),
+        );
+        if (owner && owner.id !== id)
+          notice.append(
+            element(
+              "div",
+              "",
+              `Раньше ссылка вела в «${owner.path}». Теперь новые записи будут попадать сюда.`,
+            ),
+          );
+        if (result.matching.length) {
+          const past = element("div", "folder-notice info");
+          past.append(element("div", "", "Прошлые созвоны по этой ссылке:"));
+          const calls = element("ul", "past-sessions");
+          for (const sessionId of result.matching) {
+            const session = this.sessions.find((s) => s.sessionId === sessionId);
+            calls.append(
+              element(
+                "li",
+                "",
+                `${session?.title || sessionId} · ${session?.folderId ? this.pathName(session.folderId) || "Входящие" : "Входящие"}`,
+              ),
+            );
+          }
+          const actions = element("div", "dialog-actions");
+          const move = button(
+            `Перенести ${result.matching.length}`,
+            () => {
+              move.disabled = true;
+              void (async () => {
+                try {
+                  await this.api.moveFolderSessions(id, result.matching, true);
+                  past.textContent = `Перенесено созвонов: ${result.matching.length}.`;
+                  await this.refresh();
+                } catch (err) {
+                  fail(err);
+                  move.disabled = false;
+                }
+              })();
+            },
+            "folder-button primary",
+          );
+          actions.append(
+            button("Только новые", () => past.remove(), "folder-button"),
+            move,
+          );
+          past.append(calls, actions);
+          notice.append(past);
+        }
+        await this.refresh();
+        render();
+        setTimeout(() => {
+          if (fresh === key) {
+            fresh = "";
+            render();
+          }
+        }, 1500);
+      } catch (err) {
+        fail(err);
+        if (error.textContent?.endsWith(": 422"))
+          error.textContent =
+            "Не похоже на ссылку на созвон. Пример: https://telemost.yandex.ru/j/12345";
+        input.setAttribute("aria-invalid", "true");
+      } finally {
+        busy = false;
+        add.disabled = false;
+      }
+    };
+    const add = button(
+      "Добавить",
+      () => {
+        void addLink();
+      },
+      "folder-button",
+    );
+    const form = element("div", "folder-link-form");
+    form.append(input, add);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        void addLink();
+      }
+    });
+    section.append(
+      element("h3", "", "Ссылки"),
+      element(
+        "p",
+        "folder-hint",
+        "Новые записи по этим ссылкам сами попадают в папку. Ссылку можно добавить заранее, до первого созвона.",
+      ),
+      list,
+      form,
+      error,
+      notice,
+    );
+    return { section, input, render };
+  }
+  private closeDrawer() {
+    this.flushTemplate?.();
+    this.flushTemplate = null;
+    this.syncDrawer = null;
+    this.syncLinks = null;
+    this.drawer?.remove();
+    this.drawer = null;
+    document.querySelector(".folder-drawer-scrim")?.remove();
+    document.body.classList.remove("folder-drawer-open");
+    document.getElementById("folder-settings")?.setAttribute("aria-expanded", "false");
+    document.getElementById("folder-settings")?.setAttribute("aria-pressed", "false");
+    if (this.drawerTrigger?.isConnected) this.drawerTrigger.focus();
+    this.drawerTrigger = null;
+  }
+  private async saveSettings() {
+    if (this.savingSettings) return;
+    this.savingSettings = true;
+    try {
+      for (;;) {
+        const entry = [...this.settingsStates].find(([, state]) => state.pending);
+        if (!entry) break;
+        const [id, state] = entry;
+        state.pending = false;
+        state.saving = true;
+        const sent = { ...state.draft };
+        state.message = "Сохраняем…";
+        state.error = false;
+        if (this.drawerFolder === id) this.syncDrawer?.();
+        try {
+          const result = await this.api.setFolderSettings(id, sent);
+          state.saved = { ...sent, ...result.settings };
+          for (const key of Object.keys(sent) as (keyof FolderSettings)[]) {
+            if (state.draft[key] === sent[key])
+              Object.assign(state.draft, { [key]: state.saved[key] });
+          }
+          const folder = this.folder(id);
+          if (folder) folder.settings = { ...state.saved };
+          state.message = "Сохранено";
+        } catch (error) {
+          for (const key of Object.keys(sent) as (keyof FolderSettings)[]) {
+            if (state.draft[key] === sent[key])
+              Object.assign(state.draft, { [key]: state.saved[key] });
+          }
+          state.message = error instanceof Error ? error.message : String(error);
+          state.error = true;
+        }
+        state.saving = false;
+        if (this.drawerFolder === id) this.syncDrawer?.();
+        try {
+          await this.refresh();
+        } catch {
+          /* Ошибка обновления не отменяет сохранение. */
+        }
+      }
+    } finally {
+      this.savingSettings = false;
+    }
+  }
+  private settingsDrawer(folder: Folder, source: HTMLElement, focusLinks = false) {
+    if (this.drawer) {
+      if (source === this.drawerTrigger) this.closeDrawer();
+      else if (focusLinks)
+        this.drawer.querySelector<HTMLInputElement>(".folder-link-input")?.focus();
+      return;
+    }
+    folder = this.folder(folder.id) ?? folder;
+    this.closeMenu(false);
+    let state = this.settingsStates.get(folder.id);
+    if (!state || (!state.pending && !state.saving)) {
+      state = {
+        saved: settingsOf(folder),
+        draft: settingsOf(folder),
+        pending: false,
+        saving: false,
+        message: "Изменения сохраняются сразу",
+        error: false,
+      };
+      this.settingsStates.set(folder.id, state);
+    }
+    const settings = state;
+    const change = (patch: FolderSettings) => {
+      Object.assign(settings.draft, patch);
+      settings.pending = true;
+      settings.message = "Сохраняем…";
+      settings.error = false;
+      this.syncDrawer?.();
+      void this.saveSettings();
+    };
+    const dialog = element("aside", "folder-settings folder-drawer");
+    dialog.id = "folder-drawer";
+    dialog.setAttribute("role", "dialog");
+    dialog.setAttribute("aria-modal", "false");
+    dialog.setAttribute("aria-labelledby", "folder-drawer-title");
+    this.drawer = dialog;
+    this.drawerFolder = folder.id;
+    this.drawerTrigger = source;
+    const head = element("header", "folder-drawer-head");
+    const titles = element("div", "folder-drawer-titles");
+    const path = element("div", "folder-hint");
+    const heading = element("h2", "");
+    heading.id = "folder-drawer-title";
     const icon = element("span", "folder-title-icon");
     icon.innerHTML = folderIcon;
-    color(icon, folder);
-    dialog.querySelector("h2")?.prepend(icon);
-    dialog.append(
-      element("p", "", "Применяются к созвонам, которые попадают в папку по правилу ссылки."),
-    );
-    const form = element("form", "");
+    const name = element("span", "folder-drawer-name");
+    heading.append(icon, name);
+    const status = element("div", "folder-save-state");
+    status.setAttribute("aria-live", "polite");
+    titles.append(path, heading, status);
+    const close = button("×", () => this.closeDrawer(), "folder-drawer-close");
+    close.setAttribute("aria-label", "Закрыть настройки папки");
+    head.append(titles, close);
+    const form = element("div", "folder-drawer-body");
+    const links = this.drawerLinks(folder.id);
+    this.syncLinks = () => {
+      const current = this.folder(folder.id);
+      if (!current) return;
+      path.textContent = current.parentId ? this.pathName(current.parentId) : "Настройки папки";
+      name.textContent = current.name;
+      name.title = current.name;
+      color(icon, current);
+      autoRecord.hint.textContent = current.rules.length
+        ? "При входе в созвон по ссылке папки"
+        : "Сработает, когда у папки появится ссылка созвона";
+      links.render();
+    };
+    dialog.append(head, form);
+    document.body.append(element("div", "folder-drawer-scrim"), dialog);
+    document.body.classList.add("folder-drawer-open");
+    document.getElementById("folder-settings")?.setAttribute("aria-expanded", "true");
+    document.getElementById("folder-settings")?.setAttribute("aria-pressed", "true");
     const titleSection = element("section", "folder-settings-section");
     const label = element("label", "folder-field", "Шаблон названия новых созвонов");
     const input = element("input", "folder-template-input");
     input.id = "folder-title-template";
     input.autocomplete = "off";
     input.spellcheck = false;
-    input.value = folder.settings?.titleTemplate ?? "";
+    input.value = settings.draft.titleTemplate;
     label.htmlFor = input.id;
     let llmConfigured = false;
     const chips = element("div", "folder-template-chips");
@@ -870,7 +1308,7 @@ export class HistoryFolders {
         const template = input.value;
         this.run(async () => {
           const result = await this.api.previewFolderTitles(folder.id);
-          if (!dialog.open || input.value !== template) return;
+          if (!dialog.isConnected || input.value !== template) return;
           applyNotice.replaceChildren();
           applyNotice.hidden = false;
           const total = this.sessions.filter((s) => s.folderId === folder.id).length;
@@ -963,11 +1401,10 @@ export class HistoryFolders {
       previewHint.textContent = input.value.includes("{topic}")
         ? "Тема появится после готовности транскрипта; до этого название без неё. Ручные названия не меняются."
         : "Созвоны, переименованные вручную, шаблон не меняет. Пустой шаблон — название не ставится.";
-      const unsaved = input.value.trim() !== (folder.settings?.titleTemplate ?? "");
+      const unsaved =
+        input.value.trim() !== settings.saved.titleTemplate || settings.saving || settings.pending;
       apply.disabled = unsaved || !input.value.trim();
-      savedHint.textContent = unsaved
-        ? "Сначала сохраните шаблон, затем примените его к прошлым созвонам."
-        : "Только с автоматическим названием";
+      savedHint.textContent = "Только с автоматическим названием";
     };
     for (const [token, text] of [
       ["{date}", "+ дата"],
@@ -994,17 +1431,32 @@ export class HistoryFolders {
           input.focus();
           input.setSelectionRange(start + inserted.length, start + inserted.length);
           applyNotice.hidden = true;
-          syncTemplate();
+          editTemplate();
         },
         "folder-template-chip",
       );
       chip.dataset.token = token;
       chips.append(chip);
     }
-    input.addEventListener("input", () => {
+    let templateTimer: ReturnType<typeof setTimeout> | undefined;
+    let templateDirty = false;
+    const flushTemplate = () => {
+      clearTimeout(templateTimer);
+      if (!templateDirty) return;
+      templateDirty = false;
+      if (input.value.trim() !== settings.draft.titleTemplate)
+        change({ titleTemplate: input.value.trim() });
+    };
+    const editTemplate = () => {
+      templateDirty = true;
       applyNotice.hidden = true;
       syncTemplate();
-    });
+      clearTimeout(templateTimer);
+      templateTimer = setTimeout(flushTemplate, 600);
+    };
+    this.flushTemplate = flushTemplate;
+    input.addEventListener("input", editTemplate);
+    input.addEventListener("blur", flushTemplate);
     const past = element("div", "folder-settings-row folder-settings-past");
     const pastCopy = element("span", "folder-field", "Прошлые созвоны папки");
     pastCopy.append(savedHint);
@@ -1022,36 +1474,35 @@ export class HistoryFolders {
     );
 
     const recording = element("section", "folder-settings-section");
-    const switchRow = (title: string, hint: string, initial: boolean) => {
-      let value = initial;
+    const switchRow = (title: string, hint: string, key: "autoRecord" | "livePanel") => {
       const row = element("div", "folder-settings-row");
       const copy = element("span", "folder-field", title);
-      copy.append(element("small", "folder-hint", hint));
+      const hintNode = element("small", "folder-hint", hint);
+      copy.append(hintNode);
       const toggle = button(
         "",
         () => {
-          value = !value;
-          toggle.setAttribute("aria-checked", String(value));
+          change({ [key]: !settings.draft[key] });
         },
         "folder-switch",
       );
       toggle.setAttribute("role", "switch");
       toggle.setAttribute("aria-label", title);
-      toggle.setAttribute("aria-checked", String(value));
+      toggle.setAttribute("aria-checked", String(settings.draft[key]));
       row.append(copy, toggle);
-      return { row, value: () => value };
+      return { row, toggle, hint: hintNode };
     };
     const autoRecord = switchRow(
       "Записывать автоматически",
       folder.rules.length
         ? "При входе в созвон по ссылке папки"
         : "Сработает, когда у папки появится ссылка созвона",
-      folder.settings?.autoRecord ?? false,
+      "autoRecord",
     );
     const livePanel = switchRow(
       "Показывать live-транскрипт",
       "Панель поверх звонка при начале записи",
-      folder.settings?.livePanel ?? false,
+      "livePanel",
     );
     recording.append(element("h3", "", "Запись"), autoRecord.row, livePanel.row);
 
@@ -1059,25 +1510,23 @@ export class HistoryFolders {
     const summaryRow = element("div", "folder-settings-row");
     const summaryCopy = element("span", "folder-field", "Делать саммари автоматически");
     summaryCopy.append(element("small", "folder-hint", "После готовности транскрипта"));
-    let autoSummary = folder.settings?.autoSummary ?? false;
     const summaryToggle = button(
       "",
       () => {
-        autoSummary = !autoSummary;
-        summaryToggle.setAttribute("aria-checked", String(autoSummary));
+        change({ autoSummary: !settings.draft.autoSummary });
       },
       "folder-switch",
     );
     summaryToggle.setAttribute("role", "switch");
     summaryToggle.setAttribute("aria-label", "Делать саммари автоматически");
-    summaryToggle.setAttribute("aria-checked", String(autoSummary));
+    summaryToggle.setAttribute("aria-checked", String(settings.draft.autoSummary));
     summaryToggle.disabled = true;
     summaryRow.append(summaryCopy, summaryToggle);
     summary.append(element("h3", "", "Саммари"), summaryRow);
     void this.api
       .getLlmSettings()
       .then((llm) => {
-        if (!dialog.open) return;
+        if (!dialog.isConnected) return;
         llmConfigured = llm.configured;
         summaryToggle.disabled = !llmConfigured;
         llmHint.hidden = llmConfigured;
@@ -1089,12 +1538,18 @@ export class HistoryFolders {
     const row = element("div", "folder-settings-row");
     const copy = element("span", "folder-field", "Удалять старые записи");
     copy.append(element("small", "folder-hint", "Записи в работе не удаляются"));
-    let enabled = (folder.settings?.retentionDays ?? 0) > 0;
+    let retentionPending = false;
+    let editingDays = false;
+    let retentionRevision = 0;
     const toggle = button(
       "",
       () => {
-        enabled = !enabled;
-        syncRetention();
+        if (settings.draft.retentionDays > 0 || retentionPending) {
+          retentionRevision++;
+          retentionPending = false;
+          warning.hidden = true;
+          change({ retentionDays: 0 });
+        } else void proposeRetention();
       },
       "folder-switch",
     );
@@ -1106,75 +1561,91 @@ export class HistoryFolders {
     days.min = "1";
     days.step = "1";
     days.required = true;
-    days.value = String(folder.settings?.retentionDays || 30);
+    days.value = String(settings.draft.retentionDays || 30);
     days.setAttribute("aria-label", "Срок хранения в днях");
     daysLabel.append(days, document.createTextNode(" дней"));
     const warning = element("div", "folder-notice warn");
+    warning.hidden = true;
     warning.setAttribute("aria-live", "polite");
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let revision = 0;
     const syncRetention = () => {
-      toggle.setAttribute("aria-checked", String(enabled));
-      days.disabled = !enabled;
-      clearTimeout(timer);
-      const request = ++revision;
-      warning.hidden = !enabled;
-      warning.textContent = "";
-      if (!enabled || !days.checkValidity()) return;
-      const value = Number(days.value);
-      warning.textContent = "Проверяем срок хранения…";
-      timer = setTimeout(async () => {
-        try {
-          const result = await this.api.previewFolderRetention(folder.id, value);
-          if (request !== revision || !dialog.open) return;
-          warning.textContent = result.sessions.length
-            ? `После сохранения сразу удалится ${result.sessions.length} ${plural(result.sessions.length, "созвон", "созвона", "созвонов")} старше ${value} ${plural(value, "дня", "дней", "дней")}. Дальше — каждый час.`
-            : `Сейчас ничего не удалится. Записи старше ${value} ${plural(value, "дня", "дней", "дней")} будут удаляться каждый час.`;
-        } catch (error) {
-          if (request !== revision || !dialog.open) return;
-          warning.textContent = error instanceof Error ? error.message : String(error);
-        }
-      }, 300);
+      toggle.setAttribute("aria-checked", String(settings.draft.retentionDays > 0));
+      toggle.setAttribute("aria-busy", String(retentionPending));
+      toggle.classList.toggle("pending", retentionPending);
+      days.disabled = !settings.draft.retentionDays && !retentionPending;
+      if (!retentionPending && !editingDays)
+        days.value = String(settings.draft.retentionDays || 30);
     };
-    days.addEventListener("input", syncRetention);
-    dialog.addEventListener("close", () => {
-      clearTimeout(timer);
-      revision++;
+    const proposeRetention = async () => {
+      if (!days.reportValidity()) return;
+      const value = Number(days.value);
+      editingDays = false;
+      const revision = ++retentionRevision;
+      retentionPending = true;
+      syncRetention();
+      warning.hidden = false;
+      warning.textContent = "Проверяем срок хранения…";
+      try {
+        const result = await this.api.previewFolderRetention(folder.id, value);
+        if (revision !== retentionRevision || !dialog.isConnected) return;
+        const accept = () => {
+          retentionPending = false;
+          warning.hidden = true;
+          change({ retentionDays: value });
+        };
+        if (!result.sessions.length) {
+          accept();
+          return;
+        }
+        warning.textContent = `Сразу удалится ${result.sessions.length} ${plural(result.sessions.length, "созвон", "созвона", "созвонов")} старше ${value} ${plural(value, "дня", "дней", "дней")}. Дальше — каждый час.`;
+        const list = element("ul", "folder-manual-titles");
+        for (const id of result.sessions)
+          list.append(
+            element("li", "", this.sessions.find((s) => s.sessionId === id)?.title || id),
+          );
+        const actions = element("div", "dialog-actions");
+        actions.append(
+          button(`Удалить ${result.sessions.length} и включить`, accept, "folder-button danger"),
+          button(
+            "Не включать",
+            () => {
+              retentionRevision++;
+              retentionPending = false;
+              warning.hidden = true;
+              syncRetention();
+            },
+            "folder-button",
+          ),
+        );
+        warning.append(list, actions);
+      } catch (error) {
+        if (revision !== retentionRevision || !dialog.isConnected) return;
+        retentionPending = false;
+        warning.textContent = error instanceof Error ? error.message : String(error);
+        syncRetention();
+      }
+    };
+    days.addEventListener("input", () => {
+      editingDays = true;
+    });
+    days.addEventListener("change", () => {
+      void proposeRetention();
     });
     row.append(copy, toggle);
     retention.append(element("h3", "", "Хранение"), row, daysLabel, warning);
-    const actions = element("div", "dialog-actions folder-settings-footer");
-    const save = button("Сохранить", () => undefined, "folder-button primary");
-    save.type = "submit";
-    actions.append(
-      button("Отмена", () => dialog.close(), "folder-button"),
-      save,
-    );
-    form.addEventListener("submit", (event) => {
-      event.preventDefault();
-      if (!form.reportValidity()) return;
-      save.disabled = true;
-      this.run(
-        async () => {
-          await this.api.setFolderSettings(folder.id, {
-            titleTemplate: input.value,
-            retentionDays: enabled ? Number(days.value) : 0,
-            autoSummary,
-            autoRecord: autoRecord.value(),
-            livePanel: livePanel.value(),
-          });
-          dialog.close();
-        },
-        () => {
-          save.disabled = false;
-        },
-      );
-    });
-    form.append(titleSection, recording, summary, retention, actions);
-    dialog.append(form);
-    syncTemplate();
-    syncRetention();
-    input.focus();
+    form.append(links.section, titleSection, recording, summary, retention);
+    this.syncDrawer = () => {
+      if (!templateDirty) input.value = settings.draft.titleTemplate;
+      autoRecord.toggle.setAttribute("aria-checked", String(settings.draft.autoRecord));
+      livePanel.toggle.setAttribute("aria-checked", String(settings.draft.livePanel));
+      summaryToggle.setAttribute("aria-checked", String(settings.draft.autoSummary));
+      status.textContent = settings.pending || settings.saving ? "Сохраняем…" : settings.message;
+      status.classList.toggle("folder-error", settings.error);
+      syncTemplate();
+      syncRetention();
+    };
+    this.syncDrawer();
+    this.syncLinks();
+    links.input.focus();
   }
   private nameDialog(folder?: Folder, parentId?: string) {
     if (this.dialog) return;

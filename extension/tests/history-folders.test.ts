@@ -84,8 +84,14 @@ beforeEach(() => {
   localStorage.clear();
   chromeMock.storage.local.get.mockResolvedValue({});
   document.body.innerHTML =
-    '<aside class="folder-sidebar"><nav id="folders"></nav><button id="new-folder">Новая папка</button></aside><h1 id="history-title"></h1><p id="history-eyebrow"></p><button id="folder-actions"></button><div id="folder-banner"></div><p id="history-error" hidden></p><div id="sessions"></div>';
+    '<aside class="folder-sidebar"><nav id="folders"></nav><button id="new-folder">Новая папка</button></aside><h1 id="history-title"></h1><p id="history-eyebrow"></p><button id="folder-settings">Настройки папки</button><button id="folder-actions"></button><div id="folder-banner"></div><p id="history-error" hidden></p><div id="sessions"></div>';
   api = new SttApiClient("");
+  vi.spyOn(api, "getLlmSettings").mockResolvedValue({
+    url: "",
+    model: "",
+    apiKey: "",
+    configured: false,
+  });
   sessions = [session("s1", "daily"), session("s2"), session("s3", "orphan")];
   refresh = vi.fn(async () => {
     view.update(folders, sessions);
@@ -96,6 +102,8 @@ beforeEach(() => {
   render();
 });
 afterEach(() => {
+  document.querySelector<HTMLButtonElement>(".folder-drawer-close")?.click();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -400,12 +408,13 @@ describe("history folders", () => {
   });
 });
 
-it("removes a folder rule through the banner without moving sessions", async () => {
+it("removes a folder rule through the drawer without moving sessions", async () => {
   const ruled = [{ ...folders[0], rules: [{ url: "meet.google.com/room" }] }];
   view.current = "daily";
   view.update(ruled, sessions);
   const remove = vi.spyOn(api, "deleteFolderRule").mockResolvedValue();
   const move = vi.spyOn(api, "moveFolderSessions");
+  document.getElementById("folder-settings")!.click();
   document.querySelector<HTMLButtonElement>(".remove-rule")!.click();
   await settle();
   expect(remove).toHaveBeenCalledWith("daily", "meet.google.com/room");
@@ -453,6 +462,22 @@ it("keeps a failed bulk move dialog open for retry", async () => {
 });
 
 describe("folder settings", () => {
+  beforeEach(() => {
+    vi.spyOn(api, "getLlmSettings").mockResolvedValue({
+      url: "",
+      model: "",
+      apiKey: "",
+      configured: false,
+    });
+    vi.spyOn(api, "setFolderSettings").mockImplementation(async (_id, settings) => ({
+      ...folders[0],
+      settings,
+    }));
+    refresh.mockImplementation(async () => {
+      view.update(view.folders, sessions);
+      render();
+    });
+  });
   function settings(template = "Дейли {date}", retentionDays = 0, autoSummary = false) {
     view.current = "daily";
     view.update(
@@ -462,19 +487,20 @@ describe("folder settings", () => {
       ],
       sessions,
     );
-    document.getElementById("folder-actions")!.click();
-    expect(document.querySelector(".folder-menu button")?.textContent).toBe("Настройки папки");
-    click("Настройки папки");
+    document.getElementById("folder-settings")!.click();
     return document.querySelector<HTMLInputElement>(".folder-template-input")!;
   }
   function input(node: HTMLInputElement, value: string) {
     node.value = value;
     node.dispatchEvent(new Event("input", { bubbles: true }));
   }
-  function submit() {
+  function flush() {
     document
-      .querySelector("dialog form")!
-      .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+      .querySelector<HTMLInputElement>(".folder-template-input")!
+      .dispatchEvent(new Event("blur"));
+  }
+  function close() {
+    document.querySelector<HTMLButtonElement>(".folder-drawer-close")!.click();
   }
 
   it("disables LLM controls and preserves saved values without LLM", async () => {
@@ -501,11 +527,12 @@ describe("folder settings", () => {
       "settings.html",
     );
     expect(document.querySelector(".folder-preview-topic")?.textContent).toContain("релиз");
-    expect(document.querySelector("dialog")?.textContent).toContain(
+    expect(document.querySelector(".folder-drawer")?.textContent).toContain(
       "Тема появится после готовности транскрипта",
     );
     toggle.click();
-    submit();
+    input(field, `${field.value} новый`);
+    flush();
     await settle();
     expect(save).toHaveBeenCalledWith("daily", {
       titleTemplate: field.value,
@@ -545,7 +572,7 @@ describe("folder settings", () => {
     chip.click();
     expect(field.value).toBe("Дейли: {topic}");
     toggle.click();
-    submit();
+    flush();
     await settle();
     expect(save).toHaveBeenCalledWith("daily", {
       titleTemplate: "Дейли: {topic}",
@@ -558,7 +585,7 @@ describe("folder settings", () => {
 
   it("previews local date, time and weekday and disables duplicate chips on every edit", async () => {
     const field = settings();
-    expect(document.activeElement).toBe(field);
+    expect(document.activeElement).toBe(document.querySelector(".folder-link-input"));
     const dateChip = document.querySelector<HTMLButtonElement>('[data-token="{date}"]')!;
     expect(dateChip.disabled).toBe(true);
     expect(document.querySelector(".folder-preview-value")?.textContent).toBe(
@@ -581,16 +608,16 @@ describe("folder settings", () => {
     expect(field.value).toBe("Начало {date} Конец");
     expect(field.selectionStart).toBe(14);
     expect(dateChip.disabled).toBe(true);
-    const dialog = document.querySelector("dialog");
+    const dialog = document.querySelector(".folder-drawer");
     await refresh();
-    expect(document.querySelector("dialog")).toBe(dialog);
+    expect(document.querySelector(".folder-drawer")).toBe(dialog);
     expect(field.value).toBe("Начало {date} Конец");
     input(field, "");
     expect(document.querySelector(".folder-preview-value")?.textContent).toContain(
       "название не ставится",
     );
-    dialog!.close();
-    expect(document.activeElement).toBe(document.getElementById("folder-actions"));
+    close();
+    expect(document.activeElement).toBe(document.getElementById("folder-settings"));
   });
 
   it("previews changes and lists manual titles, applies only after confirmation", async () => {
@@ -620,7 +647,7 @@ describe("folder settings", () => {
     expect(document.querySelector(".folder-notice.info")?.textContent).toContain(
       "Переименовано созвонов: 1",
     );
-    expect(document.querySelector("dialog")?.open).toBe(true);
+    expect(document.querySelector(".folder-drawer")).not.toBeNull();
   });
 
   it("shows nothing to rename and requires saving an edited template first", async () => {
@@ -634,63 +661,10 @@ describe("folder settings", () => {
     input(field, "Другой {date}");
     click("Применить к созвонам папки");
     expect(preview).toHaveBeenCalledOnce();
-    expect(document.querySelector("dialog")?.textContent).toContain("Сначала сохраните шаблон");
-    document.querySelector("dialog")!.close();
-  });
-
-  it("debounces retention previews, warns before saving and ignores stale results", async () => {
-    vi.useFakeTimers();
-    try {
-      let resolveOld!: (value: { sessions: string[] }) => void;
-      const preview = vi
-        .spyOn(api, "previewFolderRetention")
-        .mockImplementationOnce(
-          () =>
-            new Promise((resolve) => {
-              resolveOld = resolve;
-            }),
-        )
-        .mockResolvedValue({ sessions: ["s1", "s2"] });
-      const save = vi.spyOn(api, "setFolderSettings").mockResolvedValue(folders[0]);
-      settings();
-      const toggle = document.querySelector<HTMLButtonElement>(
-        '[role="switch"][aria-label="Удалять старые записи"]',
-      )!;
-      const days = document.querySelector<HTMLInputElement>(".folder-retention-days input")!;
-      expect(days.disabled).toBe(true);
-      toggle.click();
-      expect(toggle.getAttribute("aria-checked")).toBe("true");
-      expect(days.disabled).toBe(false);
-      await vi.advanceTimersByTimeAsync(300);
-      expect(preview).toHaveBeenCalledWith("daily", 30);
-      input(days, "14");
-      input(days, "7");
-      await vi.advanceTimersByTimeAsync(299);
-      expect(preview).toHaveBeenCalledOnce();
-      await vi.advanceTimersByTimeAsync(1);
-      expect(preview).toHaveBeenLastCalledWith("daily", 7);
-      expect(document.querySelector(".folder-notice.warn")?.textContent).toContain(
-        "сразу удалится 2 созвона старше 7 дней",
-      );
-      resolveOld({ sessions: [] });
-      await vi.advanceTimersByTimeAsync(0);
-      expect(document.querySelector(".folder-notice.warn")?.textContent).toContain(
-        "сразу удалится 2",
-      );
-      submit();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(save).toHaveBeenCalledExactlyOnceWith("daily", {
-        titleTemplate: "Дейли {date}",
-        retentionDays: 7,
-        autoSummary: false,
-        autoRecord: false,
-        livePanel: false,
-      });
-      expect(document.querySelector("dialog")).toBeNull();
-      expect(refresh).toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(document.querySelector(".folder-drawer")?.textContent).not.toContain(
+      "Сначала сохраните шаблон",
+    );
+    close();
   });
 
   it("ignores a titles preview if the template changed while loading", async () => {
@@ -707,7 +681,7 @@ describe("folder settings", () => {
     resolve({ renamed: ["s1"], manual: [] });
     await settle();
     expect(document.querySelector<HTMLElement>(".folder-notice.info")!.hidden).toBe(true);
-    document.querySelector("dialog")!.close();
+    close();
   });
 
   it("сохраняет автозапись и live-панель", async () => {
@@ -719,7 +693,7 @@ describe("folder settings", () => {
     toggle("Записывать автоматически").click();
     toggle("Показывать live-транскрипт").click();
     expect(toggle("Показывать live-транскрипт").getAttribute("aria-checked")).toBe("true");
-    submit();
+    flush();
     await settle();
     expect(save).toHaveBeenCalledWith(
       "daily",
@@ -727,33 +701,510 @@ describe("folder settings", () => {
     );
   });
 
-  it("saves disabled retention as zero and leaves failed saves open for retry", async () => {
+  it("opens from the button, toggles, restores focus and preserves outside clicks", async () => {
+    settings();
+    const source = document.getElementById("folder-settings")!;
+    expect(source.getAttribute("aria-expanded")).toBe("true");
+    expect(document.querySelector(".folder-drawer")?.getAttribute("aria-modal")).toBe("false");
+    expect(
+      [...document.querySelectorAll(".folder-settings-section h3")].map((n) => n.textContent),
+    ).toEqual(["Ссылки", "Название", "Запись", "Саммари", "Хранение"]);
+    close();
+    expect(document.activeElement).toBe(source);
+    expect(source.getAttribute("aria-expanded")).toBe("false");
+    source.click();
+    source.click();
+    expect(document.querySelector(".folder-drawer")).toBeNull();
+    source.click();
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    expect(document.querySelector(".folder-drawer")).toBeNull();
+    source.click();
+    document.querySelector<HTMLButtonElement>('[data-folder="retro"]')!.click();
+    await settle();
+    expect(view.current).toBe("retro");
+    expect(document.querySelector(".folder-drawer")).toBeNull();
+    source.click();
+    document.getElementById("sessions")!.click();
+    expect(document.querySelector(".folder-drawer")).toBeNull();
+  });
+
+  it.each(["all", "inbox", "deleted"])("closes on %s", (destination) => {
+    settings();
+    if (destination === "deleted") view.update([folders[1]], sessions);
+    else {
+      view.current = destination;
+      view.update(view.folders, sessions);
+    }
+    expect(document.querySelector(".folder-drawer")).toBeNull();
+  });
+
+  it("has no settings item in the folder menu", () => {
+    view.current = "daily";
+    view.update(folders, sessions);
+    document.getElementById("folder-actions")!.click();
+    expect(document.querySelector(".folder-menu")?.textContent).not.toContain("Настройки папки");
+    expect([...document.querySelectorAll(".folder-menu button")].map((n) => n.textContent)).toEqual(
+      ["Переименовать", "Новая подпапка", "Перенести в", "Удалить папку"],
+    );
+  });
+
+  it("debounces the template, flushes on blur and close, and enables applying the saved template", async () => {
+    vi.useFakeTimers();
+    const field = settings();
+    const save = vi.mocked(api.setFolderSettings);
+    const apply = [...document.querySelectorAll("button")].find(
+      (b) => b.textContent === "Применить к созвонам папки",
+    )!;
+    input(field, "Один");
+    await vi.advanceTimersByTimeAsync(400);
+    input(field, "Два");
+    await vi.advanceTimersByTimeAsync(599);
+    expect(save).not.toHaveBeenCalled();
+    expect(apply.disabled).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(save).toHaveBeenCalledExactlyOnceWith(
+      "daily",
+      expect.objectContaining({ titleTemplate: "Два" }),
+    );
+    expect(apply.disabled).toBe(false);
+    input(field, "Три");
+    flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save).toHaveBeenLastCalledWith(
+      "daily",
+      expect.objectContaining({ titleTemplate: "Три" }),
+    );
+    input(field, "Четыре");
+    close();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(save).toHaveBeenLastCalledWith(
+      "daily",
+      expect.objectContaining({ titleTemplate: "Четыре" }),
+    );
+  });
+
+  it("serializes saves, coalesces changes and never reverts newer controls", async () => {
+    let resolve!: (folder: Folder) => void;
+    const save = vi.mocked(api.setFolderSettings).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    const field = settings();
+    const record = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Записывать автоматически"]',
+    )!;
+    const live = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Показывать live-транскрипт"]',
+    )!;
+    record.click();
+    live.click();
+    record.click();
+    input(field, "Новое название");
+    flush();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(document.querySelector(".folder-save-state")?.textContent).toBe("Сохраняем…");
+    resolve({ ...folders[0], settings: save.mock.calls[0][1] });
+    await settle();
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenLastCalledWith("daily", {
+      autoRecord: false,
+      livePanel: true,
+      autoSummary: false,
+      titleTemplate: "Новое название",
+      retentionDays: 0,
+    });
+    expect(record.getAttribute("aria-checked")).toBe("false");
+    expect(live.getAttribute("aria-checked")).toBe("true");
+    expect(field.value).toBe("Новое название");
+  });
+
+  it("keeps the save queue across closing and reopening", async () => {
+    let resolve!: (folder: Folder) => void;
+    const save = vi.mocked(api.setFolderSettings).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    const field = settings();
+    input(field, "Первый");
+    flush();
+    input(field, "Последний");
+    close();
+    document.getElementById("folder-settings")!.click();
+    expect(document.querySelector<HTMLInputElement>(".folder-template-input")!.value).toBe(
+      "Последний",
+    );
+    resolve({ ...folders[0], settings: save.mock.calls[0][1] });
+    await settle();
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(document.querySelector<HTMLInputElement>(".folder-template-input")!.value).toBe(
+      "Последний",
+    );
+  });
+
+  it("merges refreshed settings while keeping unsaved template and days input", async () => {
+    const field = settings("{date}", 60);
+    input(field, "Новый шаблон");
+    const days = document.querySelector<HTMLInputElement>(".folder-retention-days input")!;
+    input(days, "45");
+    view.update(
+      [
+        {
+          ...folders[0],
+          settings: {
+            titleTemplate: "{date}",
+            retentionDays: 60,
+            autoRecord: true,
+            livePanel: true,
+          },
+        },
+        folders[1],
+      ],
+      sessions,
+    );
+    expect(field.value).toBe("Новый шаблон");
+    expect(days.value).toBe("45");
+    flush();
+    await settle();
+    expect(api.setFolderSettings).toHaveBeenLastCalledWith("daily", {
+      titleTemplate: "Новый шаблон",
+      retentionDays: 60,
+      autoRecord: true,
+      livePanel: true,
+      autoSummary: false,
+    });
+  });
+
+  it("rolls a rejected template back to the saved value", async () => {
+    vi.mocked(api.setFolderSettings).mockRejectedValueOnce(new Error("Неверный шаблон"));
+    const field = settings();
+    input(field, "Неправильный");
+    flush();
+    await settle();
+    expect(field.value).toBe("Дейли {date}");
+    expect(document.querySelector(".folder-save-state.folder-error")?.textContent).toBe(
+      "Неверный шаблон",
+    );
+  });
+
+  it("saves retention immediately only when the preview is empty", async () => {
+    const preview = vi.spyOn(api, "previewFolderRetention").mockResolvedValue({ sessions: [] });
+    settings();
+    document.querySelector<HTMLButtonElement>('[aria-label="Удалять старые записи"]')!.click();
+    await settle();
+    expect(preview).toHaveBeenCalledExactlyOnceWith("daily", 30);
+    expect(api.setFolderSettings).toHaveBeenCalledWith(
+      "daily",
+      expect.objectContaining({ retentionDays: 30 }),
+    );
+    const days = document.querySelector<HTMLInputElement>(".folder-retention-days input")!;
+    input(days, "7");
+    expect(preview).toHaveBeenCalledTimes(1);
+    days.dispatchEvent(new Event("change"));
+    await settle();
+    expect(preview).toHaveBeenLastCalledWith("daily", 7);
+    expect(api.setFolderSettings).toHaveBeenLastCalledWith(
+      "daily",
+      expect.objectContaining({ retentionDays: 7 }),
+    );
+  });
+
+  it("requires retention confirmation and cancels without saving", async () => {
+    vi.spyOn(api, "previewFolderRetention").mockResolvedValue({ sessions: ["s1"] });
+    settings();
+    const toggle = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Удалять старые записи"]',
+    )!;
+    toggle.click();
+    await settle();
+    expect(toggle.getAttribute("aria-busy")).toBe("true");
+    expect(document.querySelector(".folder-notice.warn")?.textContent).toContain("Созвон s1");
+    expect(api.setFolderSettings).not.toHaveBeenCalled();
+    click("Не включать");
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(api.setFolderSettings).not.toHaveBeenCalled();
+    toggle.click();
+    await settle();
+    click("Удалить 1 и включить");
+    await settle();
+    expect(api.setFolderSettings).toHaveBeenCalledExactlyOnceWith(
+      "daily",
+      expect.objectContaining({ retentionDays: 30 }),
+    );
+  });
+
+  it("ignores stale retention previews and keeps the saved days on cancellation", async () => {
+    let resolve!: (value: { sessions: string[] }) => void;
+    const preview = vi
+      .spyOn(api, "previewFolderRetention")
+      .mockImplementationOnce(
+        () =>
+          new Promise((done) => {
+            resolve = done;
+          }),
+      )
+      .mockResolvedValue({ sessions: ["s1"] });
+    settings("{date}", 60);
+    const days = document.querySelector<HTMLInputElement>(".folder-retention-days input")!;
+    days.value = "30";
+    days.dispatchEvent(new Event("change"));
+    days.value = "7";
+    days.dispatchEvent(new Event("change"));
+    await settle();
+    resolve({ sessions: [] });
+    await settle();
+    expect(preview).toHaveBeenCalledTimes(2);
+    expect(api.setFolderSettings).not.toHaveBeenCalled();
+    expect(document.querySelector(".folder-notice.warn")?.textContent).toContain("старше 7 дней");
+    click("Не включать");
+    expect(days.value).toBe("60");
+    expect(api.setFolderSettings).not.toHaveBeenCalled();
+  });
+  it("rolls back failed changes and can retry", async () => {
     const save = vi
       .spyOn(api, "setFolderSettings")
-      .mockRejectedValueOnce(new Error("invalid template"))
-      .mockResolvedValue(folders[0]);
-    const field = settings("{date}", 30);
-    document
-      .querySelector<HTMLButtonElement>('[role="switch"][aria-label="Удалять старые записи"]')!
-      .click();
-    input(field, "Новый {time}");
-    submit();
+      .mockRejectedValueOnce(new Error("Не удалось сохранить"));
+    settings("{date}", 30);
+    const toggle = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Удалять старые записи"]',
+    )!;
+    toggle.click();
     await settle();
-    expect(document.querySelector("dialog")?.open).toBe(true);
-    expect(document.querySelector('dialog [role="alert"]')?.textContent).toBe("invalid template");
-    expect(
-      document.querySelector<HTMLButtonElement>('dialog button[type="submit"]')!.disabled,
-    ).toBe(false);
-    submit();
+    expect(save).toHaveBeenLastCalledWith("daily", expect.objectContaining({ retentionDays: 0 }));
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    expect(document.querySelector(".folder-save-state.folder-error")?.textContent).toBe(
+      "Не удалось сохранить",
+    );
+    toggle.click();
     await settle();
-    expect(save).toHaveBeenLastCalledWith("daily", {
-      titleTemplate: "Новый {time}",
-      retentionDays: 0,
-      autoSummary: false,
-      autoRecord: false,
-      livePanel: false,
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(document.querySelector(".folder-save-state")?.textContent).toBe("Сохранено");
+  });
+});
+
+describe("drawer links", () => {
+  const key = "meet.google.com/room";
+  let server: Folder[];
+  beforeEach(() => {
+    server = structuredClone(folders);
+    view.current = "daily";
+    refresh.mockImplementation(async () => {
+      view.update(server, sessions);
+      render();
     });
-    expect(document.querySelector("dialog")).toBeNull();
+    view.update(server, sessions);
+    vi.spyOn(api, "addFolderRule").mockImplementation(async (id) => {
+      server = server.map((f) => ({ ...f, rules: f.rules.filter((r) => r.url !== key) }));
+      const folder = server.find((f) => f.id === id)!;
+      folder.rules.push({ url: key });
+      return { folder, matching: [] };
+    });
+  });
+  function add(raw = `https://${key}/?x=1`) {
+    const input = document.querySelector<HTMLInputElement>(".folder-link-input")!;
+    input.value = raw;
+    input.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+    return input;
+  }
+  it("adds with Enter, clears the field, highlights the key and refreshes while staying open", async () => {
+    vi.useFakeTimers();
+    document.getElementById("folder-settings")!.click();
+    const input = add();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(api.addFolderRule).toHaveBeenCalledExactlyOnceWith("daily", `https://${key}/?x=1`);
+    expect(input.value).toBe("");
+    expect(document.querySelector(".folder-link-item.fresh")?.textContent).toContain(key);
+    expect(document.querySelector(".folder-link-count")?.textContent).toBe("1 созвон");
+    expect(document.querySelector(".folder-link-notice")?.textContent).toContain(
+      "query, схема и хвостовой «/» не важны",
+    );
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(document.querySelector(".folder-drawer")).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(document.querySelector(".folder-link-item.fresh")).toBeNull();
+  });
+  it("focuses an empty field and reports 422 and other errors inline", async () => {
+    document.getElementById("folder-settings")!.click();
+    const input = add(" ");
+    expect(document.activeElement).toBe(input);
+    expect(api.addFolderRule).not.toHaveBeenCalled();
+    vi.mocked(api.addFolderRule).mockRejectedValueOnce(new Error("POST /rules: 422"));
+    add("не ссылка");
+    await settle();
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(document.getElementById("folder-link-error")?.textContent).toBe(
+      "Не похоже на ссылку на созвон. Пример: https://telemost.yandex.ru/j/12345",
+    );
+    expect(input.value).toBe("не ссылка");
+    vi.mocked(api.addFolderRule).mockRejectedValueOnce(new Error("Сеть недоступна"));
+    add();
+    await settle();
+    expect(document.getElementById("folder-link-error")?.textContent).toBe("Сеть недоступна");
+    add();
+    await settle();
+    expect(input.hasAttribute("aria-invalid")).toBe(false);
+  });
+  it("recognizes duplicates and counts only this folder's calls", async () => {
+    server[0].rules = [{ url: key }];
+    sessions.push(session("s4", "daily"), session("s5", "daily"));
+    view.update(server, sessions);
+    document.getElementById("folder-settings")!.click();
+    add(key);
+    await settle();
+    expect(document.querySelector(".folder-link-notice")?.textContent).toBe(
+      "Эта ссылка уже есть в папке.",
+    );
+    expect(document.querySelectorAll(".folder-link-item")).toHaveLength(1);
+    expect(document.querySelector(".folder-link-count")?.textContent).toBe("3 созвона");
+  });
+  it("shows the previous owner's full path before refresh", async () => {
+    server.push({
+      id: "child",
+      parentId: "retro",
+      name: "Команда",
+      color: 0,
+      rules: [{ url: key }],
+    });
+    view.update(server, sessions);
+    document.getElementById("folder-settings")!.click();
+    add();
+    await settle();
+    expect(document.querySelector(".folder-link-notice")?.textContent).toContain(
+      "Раньше ссылка вела в «Ретро / Команда». Теперь новые записи будут попадать сюда.",
+    );
+  });
+  it.each([
+    true,
+    false,
+  ])("offers past calls and moves them only when chosen: %s", async (movePast) => {
+    vi.mocked(api.addFolderRule).mockImplementation(async () => {
+      server[0].rules = [{ url: key }];
+      return { folder: server[0], matching: ["s2", "s3"] };
+    });
+    const move = vi.spyOn(api, "moveFolderSessions").mockResolvedValue();
+    document.getElementById("folder-settings")!.click();
+    add();
+    await settle();
+    expect(document.querySelector(".folder-link-notice")?.textContent).toContain("Созвон s2");
+    click(movePast ? "Перенести 2" : "Только новые");
+    await settle();
+    if (movePast) {
+      expect(move).toHaveBeenCalledExactlyOnceWith("daily", ["s2", "s3"], true);
+      expect(refresh).toHaveBeenCalledTimes(2);
+    } else expect(move).not.toHaveBeenCalled();
+    expect(document.querySelector(".folder-drawer")).not.toBeNull();
+  });
+  it("removes a link without moving calls and keeps the drawer current", async () => {
+    server[0].rules = [{ url: key }];
+    view.update(server, sessions);
+    const remove = vi.spyOn(api, "deleteFolderRule").mockImplementation(async () => {
+      server[0].rules = [];
+    });
+    document.getElementById("folder-settings")!.click();
+    expect(document.querySelector("#folder-banner .remove-rule")).toBeNull();
+    document.querySelector<HTMLButtonElement>(".folder-link-item .remove-rule")!.click();
+    await settle();
+    expect(remove).toHaveBeenCalledExactlyOnceWith("daily", key);
+    expect(document.querySelector(".folder-link-item")).toBeNull();
+    expect(document.querySelector(".folder-links-empty")).not.toBeNull();
+    expect(document.querySelector(".folder-link-notice")?.textContent).toBe(
+      "Ссылка удалена. Созвоны, уже разложенные по ней, остались в папке.",
+    );
+    expect(sessions[0].folderId).toBe("daily");
+  });
+});
+
+describe("folder links bar", () => {
+  let resize: () => void;
+  beforeEach(() => {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resize = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    view.current = "daily";
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+  it("hides overflow, expands, remembers the choice and recalculates on resize", async () => {
+    const ruled = [
+      {
+        ...folders[0],
+        rules: Array.from({ length: 4 }, (_, i) => ({ url: `meet.google.com/room-${i}` })),
+      },
+    ];
+    view.update(ruled, sessions);
+    const chips = document.querySelector<HTMLElement>(".folder-rules-chips")!;
+    let width = 260;
+    Object.defineProperties(chips, {
+      clientWidth: { get: () => width },
+      scrollWidth: { get: () => chips.querySelectorAll(".folder-rule:not([hidden])").length * 100 },
+    });
+    await settle();
+    const more = document.querySelector<HTMLButtonElement>(".folder-more-links")!;
+    expect(more.textContent).toBe("ещё 2");
+    expect(more.hidden).toBe(false);
+    expect(chips.querySelectorAll("[hidden]")).toHaveLength(2);
+    more.click();
+    expect(chips.querySelectorAll("[hidden]")).toHaveLength(0);
+    expect(document.querySelector(".folder-rules")?.classList.contains("expanded")).toBe(true);
+    expect(localStorage.getItem("history-folder-links-open")).toBe("1");
+    view = new HistoryFolders(api, refresh);
+    view.current = "daily";
+    view.update(ruled, sessions);
+    await settle();
+    expect(document.querySelector(".folder-rules")?.classList.contains("expanded")).toBe(true);
+    document.querySelector<HTMLButtonElement>(".folder-links-toggle")!.click();
+    expect(localStorage.getItem("history-folder-links-open")).toBe("0");
+    const current = document.querySelector<HTMLElement>(".folder-rules-chips")!;
+    Object.defineProperties(current, {
+      clientWidth: { get: () => width },
+      scrollWidth: {
+        get: () => current.querySelectorAll(".folder-rule:not([hidden])").length * 100,
+      },
+    });
+    width = 150;
+    resize();
+    expect(document.querySelector(".folder-more-links")?.textContent).toBe("ещё 3");
+    width = 500;
+    resize();
+    expect(document.querySelector<HTMLButtonElement>(".folder-more-links")!.hidden).toBe(true);
+    expect(current.querySelectorAll("[hidden]")).toHaveLength(0);
+  });
+  it("shows an expand arrow for a truncated chip and focuses the link field", async () => {
+    view.update(
+      [{ ...folders[0], rules: [{ url: `meet.google.com/${"x".repeat(80)}` }] }],
+      sessions,
+    );
+    const chip = document.querySelector<HTMLElement>(".folder-rule")!;
+    Object.defineProperties(chip, { clientWidth: { value: 260 }, scrollWidth: { value: 700 } });
+    await settle();
+    expect(chip.title).toBe(chip.textContent);
+    expect(document.querySelector<HTMLButtonElement>(".folder-links-toggle")!.hidden).toBe(false);
+    click("+ Ссылка");
+    expect(document.activeElement).toBe(document.querySelector(".folder-link-input"));
+    click("+ Ссылка");
+    expect(document.querySelector(".folder-drawer")).toBeNull();
+  });
+  it("explains an empty list", () => {
+    view.update(folders, sessions);
+    expect(document.querySelector(".folder-rules")?.textContent).toContain(
+      "нет — новые записи сюда сами не попадут",
+    );
+    click("+ Ссылка");
+    expect(document.activeElement).toBe(document.querySelector(".folder-link-input"));
   });
 });
 
