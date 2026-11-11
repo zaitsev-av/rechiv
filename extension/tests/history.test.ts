@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SessionInfo } from "../src/shared/types";
+import type { Folder, SessionInfo } from "../src/shared/types";
 import { chromeMock } from "./setup";
 
 const mockSessions: SessionInfo[] = [
@@ -26,8 +26,9 @@ const mockSessions: SessionInfo[] = [
   },
 ];
 
-async function loadHistoryModule(sessions: SessionInfo[] = mockSessions) {
-  document.body.innerHTML = '<div id="sessions"></div><button id="btn-top"></button>';
+async function loadHistoryModule(sessions: SessionInfo[] = mockSessions, folders: Folder[] = []) {
+  document.body.innerHTML =
+    '<nav id="folders"></nav><button id="folder-actions">⋯</button><div id="sessions"></div><button id="btn-top"></button>';
   chromeMock.storage.local.get.mockImplementation(async (key) => {
     if (key === "config") return { config: {} };
     if (key === "sessionTitles") return {};
@@ -35,7 +36,7 @@ async function loadHistoryModule(sessions: SessionInfo[] = mockSessions) {
   });
   globalThis.fetch = vi.fn().mockImplementation(async (url: string) => ({
     ok: true,
-    json: async () => (url.endsWith("/folders") ? [] : sessions),
+    json: async () => (url.endsWith("/folders") ? folders : sessions),
   }));
   vi.resetModules();
   await import("../src/pages/history");
@@ -120,11 +121,16 @@ describe("history page (module integration)", () => {
     expect(document.querySelector(".session-card")).not.toBe(card);
   });
 
-  it("pauses polling with a menu open and closes it when dragging starts", async () => {
+  it("pauses polling with a folder menu open and closes it when dragging starts", async () => {
     vi.useFakeTimers();
-    await loadHistoryModule();
+    await loadHistoryModule(
+      mockSessions.map((s) => ({ ...s, folderId: "daily" })),
+      [{ id: "daily", name: "Дейли", color: 1, rules: [] }],
+    );
+    document.querySelector<HTMLButtonElement>('[data-folder="daily"]')!.click();
+    await vi.advanceTimersByTimeAsync(0);
     const card = document.querySelector(".session-card")!;
-    card.querySelector<HTMLButtonElement>(".session-more")!.click();
+    document.getElementById("folder-actions")!.click();
     const requests = vi.mocked(fetch).mock.calls.length;
     await vi.advanceTimersByTimeAsync(4000);
     expect(fetch).toHaveBeenCalledTimes(requests);
@@ -229,9 +235,41 @@ describe("history page (module integration)", () => {
     expect(document.getElementById("sessions")!.textContent).toContain("STT-сервис недоступен");
   });
 
-  it("each session card has an actions menu", async () => {
+  it("each session card has copy and delete icons without a menu", async () => {
     await loadHistoryModule();
-    const deleteButtons = document.querySelectorAll(".session-more");
-    expect(deleteButtons.length).toBe(2);
+    expect(document.querySelector(".session-more, [data-session-menu]")).toBeNull();
+    for (const card of document.querySelectorAll(".session-card")) {
+      expect(card.textContent).not.toContain("⋯");
+      expect(card.querySelectorAll(".session-action svg")).toHaveLength(2);
+    }
+  });
+
+  it.each([
+    "Стендап <API>",
+    "",
+  ])("copies the displayed title and buttons do not open the session: %s", async (title) => {
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    vi.spyOn(window, "confirm").mockReturnValue(false);
+    await loadHistoryModule([
+      { ...mockSessions[0], title, createdAt: new Date(2026, 2, 14, 8, 5).toISOString() },
+    ]);
+    const card = document.querySelector(".session-card")!;
+    const open = vi.fn();
+    card.addEventListener("click", open);
+    const before = location.href;
+    for (const control of card.querySelectorAll(".session-action")) {
+      control.querySelector("svg")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      expect(dragCard(card, "dragstart").defaultPrevented).toBe(true);
+      control.querySelector("svg")!.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+    }
+    await Promise.resolve();
+    const displayedTitle = card.querySelector(".session-title")!.textContent;
+    expect(displayedTitle).toBe(title || "Без названия");
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(
+      `Созвон Rechiv «${displayedTitle}», 14.03.2026 08:05, id: s1`,
+    );
+    expect(location.href).toBe(before);
+    expect(open).not.toHaveBeenCalled();
+    expect(document.querySelector("#sessions img")).toBeNull();
   });
 });

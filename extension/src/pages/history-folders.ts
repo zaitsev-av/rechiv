@@ -53,8 +53,6 @@ export class HistoryFolders {
   sessions: SessionInfo[] = [];
   private menu: HTMLElement | null = null;
   private trigger: HTMLButtonElement | null = null;
-  private menuSession = "";
-  private restoreTriggerFocus = false;
   private dialog: HTMLDialogElement | null = null;
   private draggedSession: SessionInfo | null = null;
   private collapsed = new Set<string>();
@@ -191,8 +189,19 @@ export class HistoryFolders {
           : session.folderId === this.current),
     );
   }
+  emptyState(): { title: string; description: string } | null {
+    if (this.current === "inbox")
+      return { title: "Во «Входящих» пусто", description: "Все созвоны разложены по папкам." };
+    const folder = this.folder(this.current);
+    if (!folder) return null;
+    return {
+      title: "В папке пока нет созвонов",
+      description: folder.rules.length
+        ? "Новые записи по ссылкам папки попадут сюда сами. Прошлые созвоны перетащите сюда из «Все созвоны» за ручку ⋮⋮ на карточке."
+        : "Перетащите сюда созвоны из «Все созвоны» за ручку ⋮⋮ на карточке или добавьте ссылку в настройках папки — новые записи по ней попадут сюда сами.",
+    };
+  }
   update(folders: Folder[], sessions: SessionInfo[]) {
-    this.restoreTriggerFocus = !!this.trigger && document.activeElement === this.trigger;
     this.folders = folders;
     this.sessions = sessions;
     if (this.current !== "all" && this.current !== "inbox" && !this.folder(this.current))
@@ -381,13 +390,20 @@ export class HistoryFolders {
         element(
           "div",
           "inbox-note",
-          "Здесь созвоны без папки. Перенесите созвон через «⋯», там же можно включить правило для его ссылки.",
+          "Здесь созвоны без папки. Перетащите созвон за ручку ⋮⋮ в папку слева; правило по ссылке настраивается в настройках папки.",
         ),
       );
     }
   }
   decorate(session: SessionInfo, details: HTMLElement, card: HTMLElement) {
     this.setupDrag(card, session);
+    // Перетаскивается вся карточка; ручка только подсказывает, что так можно.
+    const grip = element("span", "session-grip");
+    grip.innerHTML =
+      '<svg width="12" height="20" viewBox="0 0 12 20" fill="currentColor"><circle cx="3" cy="4" r="1.8"/><circle cx="9" cy="4" r="1.8"/><circle cx="3" cy="10" r="1.8"/><circle cx="9" cy="10" r="1.8"/><circle cx="3" cy="16" r="1.8"/><circle cx="9" cy="16" r="1.8"/></svg>';
+    grip.title = "Перетащите в папку";
+    grip.setAttribute("aria-hidden", "true");
+    card.append(grip);
     const folder = this.folder(session.folderId);
     if (this.current === "all") {
       const chip = element("span", "folder-chip", folder ? this.pathName(folder.id) : "Входящие");
@@ -395,23 +411,73 @@ export class HistoryFolders {
       details.append(chip);
     } else if (folder && session.folderByRule)
       details.append(element("span", "folder-hint", "↗ по правилу"));
-    const more = button("⋯", () => this.sessionMenu(more, session), "session-more");
-    more.dataset.sessionMenu = session.sessionId;
-    more.setAttribute("aria-label", "Действия с созвоном");
-    more.setAttribute("aria-haspopup", "menu");
-    more.setAttribute("aria-expanded", String(this.menuSession === session.sessionId));
-    more.addEventListener("click", (event) => event.stopPropagation());
-    card.append(more);
-    if (this.menu && this.menuSession === session.sessionId) {
-      this.trigger = more;
-      card.classList.add("menu-open");
+    const actions = element("div", "session-actions");
+    const feedback = element("span", "session-copy-feedback");
+    feedback.setAttribute("role", "status");
+    feedback.setAttribute("aria-live", "polite");
+    let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+    const copy = button(
+      "",
+      () => {
+        copy.disabled = true;
+        this.run(
+          async () => {
+            try {
+              const title =
+                card.querySelector(".session-title")?.textContent ||
+                session.title ||
+                "Без названия";
+              const { date, time } = formatDateTime(new Date(session.createdAt));
+              await navigator.clipboard.writeText(
+                `Созвон Rechiv «${title}», ${date} ${time}, id: ${session.sessionId}`,
+              );
+              feedback.textContent = "Скопировано";
+              copy.title = "Скопировано";
+              clearTimeout(copiedTimer);
+              copiedTimer = setTimeout(() => {
+                feedback.textContent = "";
+                copy.title = "Скопировать для агента";
+              }, 1500);
+            } finally {
+              copy.disabled = false;
+            }
+          },
+          undefined,
+          false,
+        );
+      },
+      "session-action session-copy",
+    );
+    copy.innerHTML =
+      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></svg>';
+    const remove = button(
+      "",
+      () => {
+        if (!confirm("Удалить эту запись?")) return;
+        remove.disabled = true;
+        this.run(
+          () => this.api.deleteSession(session.sessionId),
+          () => {
+            remove.disabled = false;
+          },
+        );
+      },
+      "session-action session-delete",
+    );
+    remove.innerHTML =
+      '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>';
+    for (const [control, label] of [
+      [copy, "Скопировать для агента"],
+      [remove, "Удалить созвон"],
+    ] as const) {
+      control.title = label;
+      control.setAttribute("aria-label", label);
+      control.addEventListener("click", (event) => event.stopPropagation());
     }
+    actions.append(copy, remove, feedback);
+    card.append(actions);
   }
   afterRender() {
-    if (this.restoreTriggerFocus) {
-      this.trigger?.focus();
-      this.restoreTriggerFocus = false;
-    }
     if (this.menu && !this.trigger?.isConnected) this.closeMenu(false);
     this.positionMenu();
   }
@@ -613,19 +679,17 @@ export class HistoryFolders {
       this.closeMenu();
     });
   }
-  private openMenu(trigger: HTMLButtonElement, sessionID = "") {
+  private openMenu(trigger: HTMLButtonElement) {
     if (this.menu && this.trigger === trigger) {
       this.closeMenu();
       return null;
     }
     this.closeMenu(false);
     this.trigger = trigger;
-    this.menuSession = sessionID;
     trigger.setAttribute("aria-expanded", "true");
-    trigger.closest(".session-card")?.classList.add("menu-open");
     const menu = element("div", "folder-menu");
     menu.setAttribute("role", "menu");
-    menu.setAttribute("aria-label", sessionID ? "Действия с созвоном" : "Действия с папкой");
+    menu.setAttribute("aria-label", "Действия с папкой");
     menu.addEventListener("keydown", (event) => {
       const items = Array.from(
         menu.querySelectorAll<HTMLElement>("button:not(:disabled), input:not(:disabled)"),
@@ -661,90 +725,10 @@ export class HistoryFolders {
     const wasOpen = !!this.menu;
     this.menu?.remove();
     this.menu = null;
-    this.menuSession = "";
     this.trigger?.setAttribute("aria-expanded", "false");
-    this.trigger?.closest(".session-card")?.classList.remove("menu-open");
     if (focus) this.trigger?.focus();
     this.trigger = null;
     if (wasOpen) this.interactionChanged();
-  }
-  private sessionMenu(trigger: HTMLButtonElement, session: SessionInfo) {
-    const menu = this.openMenu(trigger, session.sessionId);
-    if (!menu) return;
-    menu.append(element("div", "eyebrow", "Перенести в папку"));
-    const target = this.folder(session.folderId);
-    for (const { folder: item, depth } of [
-      ...this.tree(),
-      { folder: { id: "", name: "Входящие", color: -1 }, depth: 1 },
-    ]) {
-      const move = button(`${item.name}${(target?.id ?? "") === item.id ? " ✓" : ""}`, () =>
-        this.moveSession(session, item.id),
-      );
-      const dot = element("span", "folder-dot");
-      if (item.color >= 0) color(dot, { color: item.color });
-      move.prepend(dot);
-      move.style.paddingInlineStart = `${10 + (depth - 1) * 18}px`;
-      move.dataset.moveTo = item.id;
-      menu.append(move);
-    }
-    const owner = this.folders.find((f) => f.rules.some((rule) => rule.url === session.callKey));
-    const label = element("label", "rule-toggle");
-    const toggle = element("input", "");
-    toggle.type = "checkbox";
-    toggle.checked = !!target && owner?.id === target.id;
-    toggle.disabled = !target || !session.callKey;
-    toggle.setAttribute("role", "menuitemcheckbox");
-    toggle.setAttribute("aria-checked", String(toggle.checked));
-    const copy = element("span", "");
-    copy.append(
-      element(
-        "b",
-        "",
-        `Класть созвоны по этой ссылке ${target ? `в «${target.name}»` : "в папку"}`,
-      ),
-    );
-    copy.append(element("code", "", session.callKey || "Нет корректной ссылки"));
-    if (!target) copy.append(element("span", "folder-hint", "Сначала выберите папку"));
-    if (owner && owner.id !== target?.id)
-      copy.append(element("span", "folder-hint", `Сейчас правило ведёт в «${owner.name}»`));
-    label.append(toggle, copy);
-    menu.append(label);
-    toggle.addEventListener("change", () => {
-      if (!target || !session.callKey) return;
-      const enabled = toggle.checked;
-      toggle.disabled = true;
-      this.run(
-        async () => {
-          if (enabled) {
-            const result = await this.api.addFolderRule(target.id, session.callKey!);
-            this.closeMenu();
-            if (result.matching.length)
-              this.askPast(result.folder, session.callKey!, result.matching, trigger);
-          } else {
-            await this.api.deleteFolderRule(target.id, session.callKey!);
-            this.closeMenu();
-          }
-        },
-        () => {
-          toggle.checked = !enabled;
-          toggle.disabled = false;
-        },
-      );
-    });
-    menu.append(
-      button(
-        "Удалить запись",
-        () => {
-          if (!confirm("Удалить эту запись?")) return;
-          this.run(async () => {
-            await this.api.deleteSession(session.sessionId);
-            this.closeMenu();
-          });
-        },
-        "folder-menu-item danger",
-      ),
-    );
-    this.finishMenu();
   }
   private folderMenu(trigger: HTMLButtonElement, folder: Folder) {
     const menu = this.openMenu(trigger);
@@ -857,11 +841,7 @@ export class HistoryFolders {
     dialog.addEventListener("close", () => {
       dialog.remove();
       this.dialog = null;
-      const sessionTrigger = Array.from(
-        document.querySelectorAll<HTMLElement>("[data-session-menu]"),
-      ).find((node) => node.dataset.sessionMenu === trigger?.dataset.sessionMenu);
       if (trigger?.isConnected) trigger.focus();
-      else if (sessionTrigger) sessionTrigger.focus();
       else document.querySelector<HTMLElement>('.folder-nav-item[aria-current="page"]')?.focus();
     });
     dialog.showModal();
@@ -1696,62 +1676,13 @@ export class HistoryFolders {
     dialog.append(form);
     input.focus();
   }
-  private askPast(folder: Folder, url: string, ids: string[], trigger: HTMLElement) {
-    const dialog = this.createDialog("Правило добавлено", trigger);
-    dialog.append(
-      element(
-        "p",
-        "",
-        `Новые записи по этой ссылке будут попадать в «${folder.name}». По ней уже есть прошлые созвоны:`,
-      ),
-      element("span", "folder-rule", url),
-    );
-    const list = element("ul", "past-sessions");
-    for (const id of ids) {
-      const session = this.sessions.find((s) => s.sessionId === id);
-      const item = element("li", "");
-      const when = session ? formatDateTime(new Date(session.createdAt)) : null;
-      item.append(
-        element(
-          "span",
-          "",
-          session ? `${session.title || "Без названия"} · ${when?.date} ${when?.time}` : id,
-        ),
-        element("span", "folder-hint", this.folder(session?.folderId)?.name ?? "Входящие"),
-      );
-      list.append(item);
-    }
-    const actions = element("div", "dialog-actions");
-    const move = button(
-      `Перенести ${ids.length} ${plural(ids.length, "созвон", "созвона", "созвонов")}`,
-      () => {
-        move.disabled = true;
-        this.run(
-          async () => {
-            await this.api.moveFolderSessions(folder.id, ids, true);
-            dialog.close();
-          },
-          () => {
-            move.disabled = false;
-          },
-        );
-      },
-      "folder-button primary",
-    );
-    actions.append(
-      button("Только новые", () => dialog.close(), "folder-button"),
-      move,
-    );
-    dialog.append(list, actions);
-    actions.querySelector("button")?.focus();
-  }
-  private run(action: () => Promise<void>, onError?: () => void) {
+  private run(action: () => Promise<void>, onError?: () => void, refresh = true) {
     void (async () => {
       try {
         const error = document.getElementById("history-error");
         if (error) error.hidden = true;
         await action();
-        await this.refresh();
+        if (refresh) await this.refresh();
       } catch (error) {
         onError?.();
         const message = error instanceof Error ? error.message : String(error);

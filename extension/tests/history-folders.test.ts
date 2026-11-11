@@ -46,8 +46,10 @@ function click(text: string) {
   expect(node, text).toBeDefined();
   node!.click();
 }
-function open(id = "s1") {
-  document.querySelector<HTMLButtonElement>(`[data-id="${id}"] .session-more`)!.click();
+function openFolderMenu() {
+  view.current = "daily";
+  view.update(folders, sessions);
+  document.getElementById("folder-actions")!.click();
 }
 async function settle() {
   await new Promise((resolve) => setTimeout(resolve, 0));
@@ -210,7 +212,7 @@ describe("history folders", () => {
   });
 
   it("closes the menu on drag and suppresses the following card click", () => {
-    open();
+    openFolderMenu();
     const card = document.querySelector('[data-id="s1"]')!;
     const click = vi.fn();
     card.addEventListener("click", click);
@@ -228,11 +230,13 @@ describe("history folders", () => {
 
   it("does not start dragging from buttons or a disabled card", () => {
     const card = document.querySelector<HTMLElement>('[data-id="s1"]')!;
-    const more = card.querySelector("button")!;
     const data = transfer();
-    expect(drag(more, "dragstart", data).defaultPrevented).toBe(true);
-    more.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
-    expect(drag(card, "dragstart", data).defaultPrevented).toBe(true);
+    for (const control of card.querySelectorAll(".session-action")) {
+      const icon = control.querySelector("svg")!;
+      expect(drag(icon, "dragstart", data).defaultPrevented).toBe(true);
+      icon.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      expect(drag(card, "dragstart", data).defaultPrevented).toBe(true);
+    }
     card.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     card.draggable = false;
     expect(drag(card, "dragstart", data).defaultPrevented).toBe(true);
@@ -276,7 +280,7 @@ describe("history folders", () => {
     document.querySelector<HTMLButtonElement>('[data-folder="inbox"]')!.click();
     expect(view.visible().map((s) => s.sessionId)).toEqual(["s2", "s3"]);
     expect(document.getElementById("folder-banner")?.textContent).toContain(
-      "Здесь созвоны без папки",
+      "Здесь созвоны без папки. Перетащите созвон за ручку ⋮⋮ в папку слева; правило по ссылке настраивается в настройках папки.",
     );
     document.querySelector<HTMLButtonElement>('[data-folder="daily"]')!.click();
     expect(view.visible().map((s) => s.sessionId)).toEqual(["s1"]);
@@ -284,6 +288,29 @@ describe("history folders", () => {
     expect(document.getElementById("history-title")?.textContent).toBe("Дейли");
     expect(document.getElementById("sessions")?.textContent).toContain("по правилу");
     expect(localStorage.getItem("history-folder")).toBe("daily");
+  });
+
+  it("shows a drag grip on session cards", () => {
+    const grip = document.querySelector('[data-id="s1"] .session-grip');
+    expect(grip?.getAttribute("title")).toBe("Перетащите в папку");
+    expect(grip?.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it("explains how to fill an empty folder and inbox", () => {
+    view.current = "retro";
+    expect(view.emptyState()?.title).toBe("В папке пока нет созвонов");
+    expect(view.emptyState()?.description).toContain("добавьте ссылку в настройках папки");
+    view.update(
+      folders.map((f) => (f.id === "retro" ? { ...f, rules: [{ url: "meet.google.com/x" }] } : f)),
+      sessions,
+    );
+    expect(view.emptyState()?.description).toContain(
+      "Новые записи по ссылкам папки попадут сюда сами",
+    );
+    view.current = "inbox";
+    expect(view.emptyState()?.title).toBe("Во «Входящих» пусто");
+    view.current = "all";
+    expect(view.emptyState()).toBeNull();
   });
 
   it("restores selection and resets an unknown folder", () => {
@@ -296,91 +323,26 @@ describe("history folders", () => {
     expect(localStorage.getItem("history-folder")).toBe("all");
   });
 
-  it("moves a session manually and closes the menu", async () => {
-    const move = vi.spyOn(api, "moveSession").mockResolvedValue(session("s1", "retro"));
-    open();
-    click("Ретро");
-    await settle();
-    expect(move).toHaveBeenCalledWith("s1", "retro");
-    expect(document.querySelector(".folder-menu")).toBeNull();
-    expect(refresh).toHaveBeenCalled();
-  });
-
-  it("shows the API callKey and disables rules in inbox", () => {
-    open("s2");
-    expect(document.querySelector<HTMLInputElement>(".rule-toggle input")?.disabled).toBe(true);
-    expect(document.querySelector(".rule-toggle code")?.textContent).toBe("meet.google.com/room");
-  });
-
-  it("keeps the open menu across refresh, closes on Esc and returns focus", async () => {
-    open();
-    const menu = document.querySelector(".folder-menu");
+  it("keeps the folder menu across refresh, navigates with arrows and returns focus on Esc", async () => {
+    openFolderMenu();
+    const trigger = document.getElementById("folder-actions")!;
+    const menu = document.querySelector(".folder-menu")!;
+    expect(menu.getAttribute("aria-label")).toBe("Действия с папкой");
+    const items = menu.querySelectorAll("button");
+    expect(document.activeElement).toBe(items[0]);
+    items[0].dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+    expect(document.activeElement).toBe(items[1]);
     await refresh();
     expect(document.querySelector(".folder-menu")).toBe(menu);
-    expect(
-      document.querySelector('[data-id="s1"] .session-more')?.getAttribute("aria-expanded"),
-    ).toBe("true");
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(document.querySelector(".folder-menu")).toBeNull();
-    expect(document.activeElement).toBe(document.querySelector('[data-id="s1"] .session-more'));
-  });
-
-  it("enables a rule, preserves the dialog across refresh and moves matching calls", async () => {
-    const add = vi
-      .spyOn(api, "addFolderRule")
-      .mockResolvedValue({ folder: folders[0], matching: ["s2", "s3"] });
-    const move = vi.spyOn(api, "moveFolderSessions").mockResolvedValue();
-    open();
-    document.querySelector<HTMLInputElement>(".rule-toggle input")!.click();
-    await settle();
-    expect(add).toHaveBeenCalledWith("daily", "meet.google.com/room");
-    const dialog = document.querySelector("dialog");
-    expect(dialog?.open).toBe(true);
-    expect(dialog?.textContent).toContain("Созвон s2");
-    expect(dialog?.textContent).toContain("Созвон s3");
-    await refresh();
-    expect(document.querySelector("dialog")).toBe(dialog);
-    click("Перенести 2 созвона");
-    await settle();
-    expect(move).toHaveBeenCalledWith("daily", ["s2", "s3"], true);
-    expect(document.querySelector("dialog")).toBeNull();
-  });
-
-  it("only new calls leaves past sessions untouched", async () => {
-    vi.spyOn(api, "addFolderRule").mockResolvedValue({ folder: folders[0], matching: ["s2"] });
-    const move = vi.spyOn(api, "moveFolderSessions");
-    open();
-    document.querySelector<HTMLInputElement>(".rule-toggle input")!.click();
-    await settle();
-    click("Только новые");
-    expect(move).not.toHaveBeenCalled();
-    expect(document.querySelector("dialog")).toBeNull();
-  });
-
-  it("can claim a rule from another folder and remove a current rule", async () => {
-    const ruled = structuredClone(folders);
-    ruled[1].rules = [{ url: "meet.google.com/room" }];
-    view.update(ruled, sessions);
-    const add = vi
-      .spyOn(api, "addFolderRule")
-      .mockResolvedValue({ folder: ruled[0], matching: [] });
-    open();
-    expect(document.querySelector<HTMLInputElement>(".rule-toggle input")?.checked).toBe(false);
-    expect(document.querySelector(".rule-toggle")?.textContent).toContain(
-      "Сейчас правило ведёт в «Ретро»",
-    );
-    document.querySelector<HTMLInputElement>(".rule-toggle input")!.click();
-    await settle();
-    expect(add).toHaveBeenCalledWith("daily", "meet.google.com/room");
-    ruled[0].rules = ruled[1].rules;
-    ruled[1].rules = [];
-    view.update(ruled, sessions);
-    const remove = vi.spyOn(api, "deleteFolderRule").mockResolvedValue();
-    open();
-    expect(document.querySelector<HTMLInputElement>(".rule-toggle input")?.checked).toBe(true);
-    document.querySelector<HTMLInputElement>(".rule-toggle input")!.click();
-    await settle();
-    expect(remove).toHaveBeenCalledWith("daily", "meet.google.com/room");
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    trigger.click();
+    expect(document.querySelector(".folder-menu")).not.toBeNull();
+    trigger.click();
+    expect(document.querySelector(".folder-menu")).toBeNull();
   });
 
   it("creates a folder through a named dialog without prompt", async () => {
@@ -401,8 +363,11 @@ describe("history folders", () => {
     view.update([{ ...folders[0], name: '<img src=x onerror="alert(1)">' }], sessions);
     render();
     expect(document.querySelector("img")).toBeNull();
-    open();
-    click("Входящие");
+    const card = document.querySelector('[data-id="s1"]')!;
+    const data = transfer();
+    drag(card, "dragstart", data);
+    drag(document.querySelector('[data-folder="inbox"]')!, "drop", data);
+    drag(card, "dragend", data);
     await settle();
     expect(document.getElementById("history-error")?.textContent).toBe("move failed");
   });
@@ -448,17 +413,23 @@ it("renames a folder and confirms its deletion", async () => {
   expect(view.current).toBe("all");
 });
 
-it("keeps a failed bulk move dialog open for retry", async () => {
+it("keeps a failed bulk move in the folder drawer available for retry", async () => {
   vi.spyOn(api, "addFolderRule").mockResolvedValue({ folder: folders[0], matching: ["s2"] });
   vi.spyOn(api, "moveFolderSessions").mockRejectedValue(new Error("offline"));
-  open();
-  document.querySelector<HTMLInputElement>(".rule-toggle input")!.click();
+  view.current = "daily";
+  view.update(folders, sessions);
+  document.getElementById("folder-settings")!.click();
+  document.querySelector<HTMLInputElement>(".folder-link-input")!.value =
+    "https://meet.google.com/room";
+  click("Добавить");
   await settle();
-  click("Перенести 1 созвон");
+  click("Перенести 1");
   await settle();
-  expect(document.querySelector("dialog")?.open).toBe(true);
-  expect(document.querySelector('dialog [role="alert"]')?.textContent).toBe("offline");
-  expect(document.querySelector<HTMLButtonElement>("dialog .primary")?.disabled).toBe(false);
+  expect(document.querySelector(".folder-drawer")).not.toBeNull();
+  expect(document.getElementById("folder-link-error")?.textContent).toBe("offline");
+  expect(document.querySelector<HTMLButtonElement>(".folder-link-notice .primary")?.disabled).toBe(
+    false,
+  );
 });
 
 describe("folder settings", () => {
@@ -1359,20 +1330,8 @@ describe("nested folders", () => {
     expect(document.querySelector(".folder-menu")).toBeNull();
   });
 
-  it("uses a tree for session moves and accepts drops on third-level folders", async () => {
+  it("accepts session drops on third-level folders", async () => {
     const move = vi.spyOn(api, "moveSession").mockResolvedValue(session("s1", "leaf"));
-    open();
-    const targets = [...document.querySelectorAll<HTMLButtonElement>("[data-move-to]")];
-    expect(targets.map((b) => b.dataset.moveTo)).toEqual([
-      "daily",
-      "child",
-      "leaf",
-      "retro",
-      "other",
-      "",
-    ]);
-    expect(targets[2].style.paddingInlineStart).toBe("46px");
-    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     const card = document.querySelector('[data-id="s1"]')!;
     const data = transfer();
     drag(card, "dragstart", data);
@@ -1456,5 +1415,90 @@ describe("nested folders", () => {
     );
     click("Отмена");
     expect(remove).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("session actions", () => {
+  const control = (selector: string) =>
+    document.querySelector<HTMLButtonElement>(`[data-id="s1"] ${selector}`)!;
+
+  it.each([
+    "Планирование «API»",
+    "",
+  ])("copies the title, local date and time and id: %s", async (title) => {
+    vi.useFakeTimers();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    sessions[0].title = title;
+    sessions[0].createdAt = new Date(2026, 9, 15, 9, 7).toISOString();
+    render();
+    const copy = control(".session-copy");
+    expect(copy.title).toBe("Скопировать для агента");
+    expect(copy.getAttribute("aria-label")).toBe(copy.title);
+    copy.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(
+      `Созвон Rechiv «${title || "Без названия"}», 15.10.2026 09:07, id: s1`,
+    );
+    const feedback = control(".session-copy-feedback");
+    expect(feedback.getAttribute("aria-live")).toBe("polite");
+    expect(feedback.textContent).toBe("Скопировано");
+    expect(copy.title).toBe("Скопировано");
+    expect(refresh).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1499);
+    expect(feedback.textContent).toBe("Скопировано");
+    await vi.advanceTimersByTimeAsync(1);
+    expect(feedback.textContent).toBe("");
+    expect(copy.title).toBe("Скопировать для агента");
+  });
+
+  it("reports clipboard errors and allows retry", async () => {
+    vi.spyOn(navigator.clipboard, "writeText")
+      .mockRejectedValueOnce(new Error("Нет доступа к буферу"))
+      .mockResolvedValue();
+    const copy = control(".session-copy");
+    copy.click();
+    await settle();
+    expect(document.getElementById("history-error")?.hidden).toBe(false);
+    expect(document.getElementById("history-error")?.textContent).toBe("Нет доступа к буферу");
+    expect(control(".session-copy-feedback").textContent).toBe("");
+    expect(copy.disabled).toBe(false);
+    copy.click();
+    await settle();
+    expect(document.getElementById("history-error")?.hidden).toBe(true);
+    expect(control(".session-copy-feedback").textContent).toBe("Скопировано");
+  });
+
+  it.each([true, false])("deletes only after confirmation: %s", async (confirmed) => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(confirmed);
+    const remove = vi.spyOn(api, "deleteSession").mockImplementation(async (id) => {
+      sessions = sessions.filter((s) => s.sessionId !== id);
+    });
+    const button = control(".session-delete");
+    expect(button.title).toBe("Удалить созвон");
+    expect(button.getAttribute("aria-label")).toBe(button.title);
+    button.click();
+    await settle();
+    expect(confirm).toHaveBeenCalledExactlyOnceWith("Удалить эту запись?");
+    if (confirmed) {
+      expect(remove).toHaveBeenCalledExactlyOnceWith("s1");
+      expect(refresh).toHaveBeenCalledOnce();
+      expect(document.querySelector('[data-id="s1"]')).toBeNull();
+    } else {
+      expect(remove).not.toHaveBeenCalled();
+      expect(refresh).not.toHaveBeenCalled();
+      expect(button.disabled).toBe(false);
+    }
+  });
+
+  it("reports delete errors and allows retry", async () => {
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    vi.spyOn(api, "deleteSession").mockRejectedValue(new Error("Не удалось удалить"));
+    const button = control(".session-delete");
+    button.click();
+    await settle();
+    expect(document.getElementById("history-error")?.hidden).toBe(false);
+    expect(document.getElementById("history-error")?.textContent).toBe("Не удалось удалить");
+    expect(button.disabled).toBe(false);
+    expect(refresh).not.toHaveBeenCalled();
   });
 });

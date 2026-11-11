@@ -98,11 +98,15 @@ async function renderSessions() {
       empty.className = "empty-state";
       const visual = document.createElement("span");
       visual.className = "empty-visual";
+      const text = folders.emptyState() ?? {
+        title: "Записей пока нет",
+        description:
+          "После первого созвона здесь появятся транскрипт, участники и готовое саммари.",
+      };
       const title = document.createElement("h3");
-      title.textContent = "Записей пока нет";
+      title.textContent = text.title;
       const description = document.createElement("p");
-      description.textContent =
-        "После первого созвона здесь появятся транскрипт, участники и готовое саммари.";
+      description.textContent = text.description;
       empty.appendChild(visual);
       empty.appendChild(title);
       empty.appendChild(description);
