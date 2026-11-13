@@ -227,8 +227,9 @@ func start(args []string) (result *application, err error) {
 	control.KeepAudio = *keepAudio
 	llmSettings := llm.NewSettings(*appDataDir, secret.Default(*appDataDir))
 	llmClient := llm.NewClient()
+	summaryTemplates := llm.NewTemplates(*appDataDir, logger)
 	processingCtx, stopProcessing := context.WithCancel(context.Background())
-	processor := autoprocess.New(processingCtx, sessionStore, control, llmSettings, llmClient, logger)
+	processor := autoprocess.New(processingCtx, sessionStore, control, llmSettings, summaryTemplates, llmClient, logger)
 	control.AutoProcessor = processor
 	if err := control.Start(); err != nil {
 		stopProcessing()
@@ -240,7 +241,7 @@ func start(args []string) (result *application, err error) {
 	sessionsURL := ""
 	onboardingURL := ""
 	callHub := calls.NewHub()
-	options := []api.Option{api.WithOnboarding(onboardingService), api.WithCalls(callHub), api.WithLLM(llmSettings, llmClient), api.WithSummaries(processor)}
+	options := []api.Option{api.WithOnboarding(onboardingService), api.WithCalls(callHub), api.WithLLM(llmSettings, llmClient), api.WithSummaries(processor), api.WithSummaryTemplates(summaryTemplates)}
 	if webUI != "" {
 		options = append(options, api.WithWebUI(webUI))
 		sessionsURL = pageBaseURL(*listenAddress) + "/"

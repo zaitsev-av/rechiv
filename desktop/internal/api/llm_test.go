@@ -21,10 +21,12 @@ type fakeLLMClient struct {
 }
 
 type fakeSummaries struct {
-	started []string
+	started    []string
+	templateID string
 }
 
-func (f *fakeSummaries) GenerateSummary(sessionID string) (bool, error) {
+func (f *fakeSummaries) GenerateSummary(sessionID, templateID string) (bool, error) {
+	f.templateID = templateID
 	f.started = append(f.started, sessionID)
 	return true, nil
 }
@@ -74,6 +76,12 @@ func TestLLMSettings(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, generated.Code)
 	require.JSONEq(t, `{"running":true}`, generated.Body.String())
 	require.Equal(t, []string{session.SessionID}, summaries.started, "саммари идёт в desktop, а не в запросе страницы")
+	require.Equal(t, http.StatusUnprocessableEntity, call("POST", "/sessions/"+session.SessionID+"/summary/generate", `{"templateId":"missing"}`).Code)
+	require.Equal(t, http.StatusBadRequest, call("POST", "/sessions/"+session.SessionID+"/summary/generate", `{`).Code)
+	explicit := call("POST", "/sessions/"+session.SessionID+"/summary/generate", `{"templateId":"brief"}`)
+	require.Equal(t, http.StatusAccepted, explicit.Code)
+	require.Equal(t, "brief", summaries.templateID)
+	require.JSONEq(t, `{"running":true,"templateId":"brief"}`, explicit.Body.String())
 
 	require.Equal(t, http.StatusOK, call("PUT", "/settings/llm", `{"url":"","model":"","apiKey":""}`).Code)
 	require.Equal(t, http.StatusConflict, call("POST", "/sessions/"+session.SessionID+"/summary/generate", "").Code, "без LLM")

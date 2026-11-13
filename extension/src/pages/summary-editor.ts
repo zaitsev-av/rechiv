@@ -22,7 +22,17 @@ export interface SummaryEditor {
   destroy(): void;
 }
 
-export function createSummaryEditor(container: HTMLElement, onChange: () => void): SummaryEditor {
+export interface SummaryEditorOptions {
+  label?: string;
+  /** Переход в правку ставит курсор в начало; редактору, открытому сразу на правку, это мешает. */
+  focusOnEdit?: boolean;
+}
+
+export function createSummaryEditor(
+  container: HTMLElement,
+  onChange: () => void,
+  { label = "Саммари созвона", focusOnEdit = true }: SummaryEditorOptions = {},
+): SummaryEditor {
   const editor = new Editor({
     element: container,
     editable: false,
@@ -48,7 +58,7 @@ export function createSummaryEditor(container: HTMLElement, onChange: () => void
     contentType: "markdown",
     editorProps: {
       attributes: {
-        "aria-label": "Саммари созвона",
+        "aria-label": label,
         role: "textbox",
         "aria-multiline": "true",
         "aria-readonly": "true",
@@ -76,7 +86,7 @@ export function createSummaryEditor(container: HTMLElement, onChange: () => void
     setEditable(editable) {
       editor.setEditable(editable);
       editor.view.dom.setAttribute("aria-readonly", String(!editable));
-      if (editable) editor.commands.focus("start", { scrollIntoView: false });
+      if (editable && focusOnEdit) editor.commands.focus("start", { scrollIntoView: false });
     },
     getMarkdown: () => editor.getMarkdown().trimEnd(),
     hasText: () => editor.getText().trim().length > 0,
@@ -117,4 +127,62 @@ export function createSummaryEditor(container: HTMLElement, onChange: () => void
     },
     destroy: () => editor.destroy(),
   };
+}
+
+const TOOLBAR: [SummaryCommand, string, string][] = [
+  ["bold", "Жирный (⌘B / Ctrl+B)", "M6 3h5a4 4 0 0 1 0 8H6z M6 11h6a4 4 0 0 1 0 8H6z"],
+  ["italic", "Курсив (⌘I / Ctrl+I)", "M10 3h8 M6 19h8 M14 3 10 19"],
+  ["heading2", "Заголовок 2", "M3 4v16 M12 4v16 M3 12h9 M16 13c0-4 6-4 6 0 0 2-6 4-6 7h6"],
+  ["heading3", "Заголовок 3", "M3 4v16 M12 4v16 M3 12h9 M16 11c7-3 8 5 2 5 6 0 5 7-2 4"],
+  ["bulletList", "Маркированный список", "M9 5h12 M9 12h12 M9 19h12 M3 5h1 M3 12h1 M3 19h1"],
+  [
+    "orderedList",
+    "Нумерованный список",
+    "M10 5h11 M10 12h11 M10 19h11 M3 3h1v6 M2 14c4-3 6 1 3 3l-3 3h5",
+  ],
+  ["undo", "Отменить (⌘Z / Ctrl+Z)", "M8 4 3 9l5 5 M3 9h11a6 6 0 0 1 0 12"],
+  ["redo", "Повторить (⌘⇧Z / Ctrl+Shift+Z)", "m16 4 5 5-5 5 M21 9H10a6 6 0 0 0 0 12"],
+];
+
+/** Кнопки форматирования; состояние нажатия обновляет syncSummaryToolbar. */
+export function mountSummaryToolbar(
+  toolbar: HTMLElement,
+  editor: () => SummaryEditor | null,
+): void {
+  const ns = "http://www.w3.org/2000/svg";
+  for (const [command, label, d] of TOOLBAR) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.title = label;
+    btn.setAttribute("aria-label", label);
+    btn.dataset.summaryCommand = command;
+    const icon = document.createElementNS(ns, "svg");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", d);
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "2");
+    path.setAttribute("stroke-linejoin", "round");
+    icon.append(path);
+    btn.append(icon);
+    btn.addEventListener("mousedown", (event) => event.preventDefault());
+    btn.addEventListener("click", () => editor()?.command(command));
+    toolbar.append(btn);
+  }
+}
+
+export function syncSummaryToolbar(
+  toolbar: HTMLElement,
+  editor: SummaryEditor | null,
+  disabled: boolean,
+): void {
+  for (const btn of toolbar.querySelectorAll<HTMLButtonElement>("[data-summary-command]")) {
+    const command = btn.dataset.summaryCommand as SummaryCommand;
+    btn.disabled = disabled;
+    if (command !== "undo" && command !== "redo") {
+      btn.setAttribute("aria-pressed", String(editor?.isActive(command) ?? false));
+    }
+  }
 }

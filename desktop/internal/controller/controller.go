@@ -1006,3 +1006,27 @@ func WriteJSON(path string, value any) error {
 func IsNotFound(err error) bool {
 	return errors.Is(err, store.ErrNotFound) || errors.Is(err, os.ErrNotExist)
 }
+
+func (c *Controller) EditSummary(sessionID string, summary map[string]json.RawMessage) error {
+	c.summaryMu.Lock()
+	defer c.summaryMu.Unlock()
+	path := c.SummaryPath(sessionID)
+	raw, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err == nil {
+		var previous map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &previous); err != nil {
+			return err
+		}
+		for _, field := range []string{"templateId", "templateName"} {
+			if _, supplied := summary[field]; !supplied {
+				if value, exists := previous[field]; exists {
+					summary[field] = value
+				}
+			}
+		}
+	}
+	return WriteJSON(path, summary)
+}

@@ -23,8 +23,8 @@ func TestFolderSettingsRoutes(t *testing.T) {
 	require.NoError(t, err)
 	path := "/folders/" + folder.ID
 	var result domain.Folder
-	require.NoError(t, json.Unmarshal(call("PUT", path+"/settings", `{"titleTemplate":" Дейли {date} ","retentionDays":30,"autoSummary":true}`, 200).Body.Bytes(), &result))
-	require.Equal(t, domain.FolderSettings{TitleTemplate: "Дейли {date}", RetentionDays: 30, AutoSummary: true}, result.Settings)
+	require.NoError(t, json.Unmarshal(call("PUT", path+"/settings", `{"titleTemplate":" Дейли {date} ","retentionDays":30,"autoSummary":true,"summaryTemplate":" deleted-template "}`, 200).Body.Bytes(), &result))
+	require.Equal(t, domain.FolderSettings{TitleTemplate: "Дейли {date}", RetentionDays: 30, AutoSummary: true, SummaryTemplate: "deleted-template"}, result.Settings)
 	require.Contains(t, call("GET", "/folders", "", 200).Body.String(), `"settings"`)
 	session, err := c.Store().Create("")
 	require.NoError(t, err)
@@ -44,6 +44,7 @@ func TestFolderSettingsRoutes(t *testing.T) {
 		{"PUT", path + "/settings", `{"titleTemplate":"{unknown}"}`, 422},
 		{"PUT", path + "/settings", `{"titleTemplate":"{date}{date}"}`, 422},
 		{"PUT", path + "/settings", `{"retentionDays":-1}`, 422},
+		{"PUT", path + "/settings", `{"summaryTemplate":"` + strings.Repeat("я", 101) + `"}`, 422},
 		{"PUT", path + "/settings", `{`, 400},
 		{"PUT", "/folders/missing/settings", `{}`, 404},
 		{"GET", "/folders/missing/titles", "", 404},

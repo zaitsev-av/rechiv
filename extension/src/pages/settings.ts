@@ -9,6 +9,8 @@ import { DESKTOP_URL } from "@shared/config";
 import { applyAppearance, applyDesktopTheme, watchThemeChanges } from "@shared/theme";
 import { getErrorMessage } from "@shared/utils";
 
+import { SummaryTemplatesPanel } from "./summary-templates";
+
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 
 const llmUrlInput = $<HTMLInputElement>("#input-llm-url");
@@ -16,6 +18,8 @@ const llmModelInput = $<HTMLInputElement>("#input-llm-model");
 const llmKeyInput = $<HTMLInputElement>("#input-llm-api-key");
 const llmFields = [llmUrlInput, llmModelInput, llmKeyInput];
 const form = $<HTMLFormElement>("#settings-form");
+const appearanceRoot = document.getElementById("appearance") ?? form;
+const templatesRoot = document.getElementById("templates-root");
 const saveStatus = $("#save-status");
 const llmStatus = $("#llm-status");
 const checkLlmButton = $<HTMLButtonElement>("#btn-check-llm");
@@ -98,7 +102,7 @@ function incompleteLlmFields(): HTMLInputElement[] {
 
 async function load(): Promise<void> {
   const config = await applyDesktopTheme();
-  setAppearanceControls(form, config);
+  setAppearanceControls(appearanceRoot, config);
   try {
     const llm = await api.getLlmSettings();
     llmUrlInput.value = llm.url;
@@ -122,7 +126,7 @@ form.addEventListener("submit", async (event) => {
 
   try {
     await api.putLlmSettings(llmInput());
-    applyAppearance(readAppearanceControls(form));
+    applyAppearance(readAppearanceControls(appearanceRoot));
     setStatus(saveStatus, "Сохранено", "ok");
   } catch (error) {
     setStatus(saveStatus, `Не удалось сохранить: ${getErrorMessage(error)}`, "error");
@@ -158,9 +162,10 @@ toggleKeyButton.addEventListener("click", () => {
   toggleKeyButton.setAttribute("aria-pressed", String(!revealed));
 });
 
-bindAppearanceControls(form, (patch) => void saveAppearance(patch));
+bindAppearanceControls(appearanceRoot, (patch) => void saveAppearance(patch));
 
 $("#btn-recheck").addEventListener("click", () => void checkHealth());
 
 watchThemeChanges();
 void load().then(() => checkHealth());
+if (templatesRoot) void new SummaryTemplatesPanel(templatesRoot, api).load();

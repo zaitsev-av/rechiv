@@ -1145,6 +1145,51 @@ body {
   outline: none;
   box-shadow: 0 0 0 3px var(--accent-glow);
 }
+.folder-select {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 30px 0 12px;
+  color: var(--ink);
+  font: 600 13px var(--font-sans);
+  text-overflow: ellipsis;
+  background: var(--surface-soft)
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' fill='none' stroke='%23888' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m1 1 4 4 4-4'/%3E%3C/svg%3E")
+    no-repeat right 12px center;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: pointer;
+  appearance: none;
+}
+.folder-select:focus {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+.folder-select:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.folder-settings-row.folder-summary-template {
+  margin-top: 16px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.folder-summary-template .folder-field {
+  margin-bottom: 0;
+}
+.folder-settings p.folder-templates-link {
+  margin-top: 8px;
+}
+.folder-hint-link {
+  color: var(--accent-deep);
+  font-weight: 600;
+  text-decoration: none;
+}
+.folder-hint-link:hover {
+  text-decoration: underline;
+}
 .folder-template-chips {
   display: flex;
   flex-wrap: wrap;

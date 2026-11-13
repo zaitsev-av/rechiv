@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -185,4 +186,21 @@ func TestApplyTitlesUsesSavedTopic(t *testing.T) {
 		}
 		require.Equal(t, want, session.Title)
 	}
+}
+
+func TestFolderSummaryTemplatePersistence(t *testing.T) {
+	dir := t.TempDir()
+	st, err := New(dir)
+	require.NoError(t, err)
+	folder, err := st.CreateFolder("Папка", "")
+	require.NoError(t, err)
+	id := strings.Repeat("я", 100)
+	saved, err := st.SetFolderSettings(folder.ID, domain.FolderSettings{SummaryTemplate: " \n" + id + "\t"})
+	require.NoError(t, err)
+	require.Equal(t, id, saved.Settings.SummaryTemplate)
+	reopened, err := New(dir)
+	require.NoError(t, err)
+	require.Equal(t, id, reopened.Folders()[0].Settings.SummaryTemplate)
+	_, err = st.SetFolderSettings(folder.ID, domain.FolderSettings{SummaryTemplate: id + "я"})
+	require.ErrorIs(t, err, ErrInvalid)
 }

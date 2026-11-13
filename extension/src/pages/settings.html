@@ -95,9 +95,28 @@
             Пока поля пустые, кнопка «Сделать саммари» в транскрипте остаётся выключенной —
             и наружу не уходит ничего.
           </p>
+
+          <div class="save-row">
+            <button id="btn-save" class="btn btn-primary" type="submit">Сохранить</button>
+            <p id="save-status" class="save-status" role="status"></p>
+          </div>
+        </section>
+      </form>
+
+      <div class="sections">
+        <section id="templates" class="card templates-card" aria-labelledby="templates-title">
+          <div class="card-head">
+            <div>
+              <h2 id="templates-title">Шаблоны саммари</h2>
+              <p class="card-copy">
+                Инструкция, по которой LLM пишет саммари: что вынести из созвона и как оформить.
+              </p>
+            </div>
+          </div>
+          <div id="templates-root" class="templates-layout"></div>
         </section>
 
-        <section class="card">
+        <section id="appearance" class="card">
           <div class="card-head">
             <div>
               <h2>Внешний вид</h2>
@@ -136,12 +155,7 @@
             </label>
           </div>
         </section>
-
-        <div class="save-row">
-          <button id="btn-save" class="btn btn-primary" type="submit">Сохранить</button>
-          <p id="save-status" class="save-status" role="status"></p>
-        </div>
-      </form>
+      </div>
     </div>
 
     <script src="settings.js" type="module"></script>

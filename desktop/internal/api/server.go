@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -56,6 +57,7 @@ type Server struct {
 	llmSettings        *llm.Settings
 	llmClient          llmClient
 	summaries          summaryGenerator
+	summaryTemplates   *llm.Templates
 	closeOnce          sync.Once
 }
 
@@ -153,6 +155,7 @@ func New(
 	}
 	server := &Server{
 		controller:         control,
+		summaryTemplates:   llm.NewTemplates(filepath.Dir(control.Store().SessionsDir()), logger),
 		apiToken:           apiToken,
 		allowedExtensionID: allowedExtensionID,
 		expectedVersion:    expectedVersion,
@@ -169,6 +172,11 @@ func New(
 	mux.HandleFunc("GET /settings/llm", server.getLLMSettings)
 	mux.HandleFunc("PUT /settings/llm", server.putLLMSettings)
 	mux.HandleFunc("POST /settings/llm/check", server.checkLLM)
+	mux.HandleFunc("GET /settings/summary-templates", server.getSummaryTemplates)
+	mux.HandleFunc("POST /settings/summary-templates", server.createSummaryTemplate)
+	mux.HandleFunc("PUT /settings/summary-templates/default", server.defaultSummaryTemplate)
+	mux.HandleFunc("PUT /settings/summary-templates/{id}", server.updateSummaryTemplate)
+	mux.HandleFunc("DELETE /settings/summary-templates/{id}", server.deleteSummaryTemplate)
 	mux.HandleFunc("POST /sessions/{id}/summary/generate", server.generateSummary)
 
 	mux.HandleFunc("PUT /folders/{id}/settings", server.setFolderSettings)
@@ -627,12 +635,16 @@ func (s *Server) putSummary(w http.ResponseWriter, r *http.Request) {
 		s.storeError(w, err)
 		return
 	}
-	var body any
+	var body map[string]json.RawMessage
 	if err := decodeJSON(r, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, err := s.controller.WriteSummary(r.PathValue("id"), body, false); err != nil {
+	if body == nil {
+		writeError(w, http.StatusBadRequest, "Саммари должно быть JSON-объектом")
+		return
+	}
+	if err := s.controller.EditSummary(r.PathValue("id"), body); err != nil {
 		s.internalError(w, err)
 		return
 	}

@@ -41,8 +41,9 @@ type Session struct {
 
 // SummaryJob — саммари по кнопке: идёт в desktop и не зависит от открытой страницы.
 type SummaryJob struct {
-	Running bool   `json:"running,omitempty"`
-	Error   string `json:"error,omitempty"`
+	TemplateID string `json:"templateId,omitempty"`
+	Running    bool   `json:"running,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
 
 type AutoProcessing struct {

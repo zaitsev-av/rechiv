@@ -13,11 +13,12 @@ type FolderRule struct {
 	URL string `json:"url"`
 }
 type FolderSettings struct {
-	AutoRecord    bool   `json:"autoRecord,omitempty"`
-	LivePanel     bool   `json:"livePanel,omitempty"`
-	AutoSummary   bool   `json:"autoSummary,omitempty"`
-	TitleTemplate string `json:"titleTemplate,omitempty"`
-	RetentionDays int    `json:"retentionDays,omitempty"`
+	SummaryTemplate string `json:"summaryTemplate,omitempty"`
+	AutoRecord      bool   `json:"autoRecord,omitempty"`
+	LivePanel       bool   `json:"livePanel,omitempty"`
+	AutoSummary     bool   `json:"autoSummary,omitempty"`
+	TitleTemplate   string `json:"titleTemplate,omitempty"`
+	RetentionDays   int    `json:"retentionDays,omitempty"`
 }
 
 const MaxFolderDepth = 5

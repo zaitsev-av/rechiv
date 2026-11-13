@@ -34,10 +34,12 @@ func (c Config) Configured() bool {
 }
 
 type Summary struct {
-	Content   string `json:"content"`
-	CreatedAt string `json:"createdAt"`
-	Model     string `json:"model"`
-	Chunked   bool   `json:"chunked"`
+	TemplateID   string `json:"templateId,omitempty"`
+	TemplateName string `json:"templateName,omitempty"`
+	Content      string `json:"content"`
+	CreatedAt    string `json:"createdAt"`
+	Model        string `json:"model"`
+	Chunked      bool   `json:"chunked"`
 }
 
 type CheckResult struct {
@@ -150,7 +152,7 @@ func estimateTokens(text string) int {
 }
 
 // Summary принимает транскрипт в том виде, в каком его отдаёт GET /sessions/{id}/transcript.
-func (c *Client) Summary(ctx context.Context, config Config, transcript []byte) (Summary, error) {
+func (c *Client) Summary(ctx context.Context, config Config, transcript []byte, prompt string) (Summary, error) {
 	model, window := c.prepare(ctx, config)
 	config.Model = model
 	var compact bytes.Buffer
@@ -158,9 +160,9 @@ func (c *Client) Summary(ctx context.Context, config Config, transcript []byte) 
 		return Summary{}, fmt.Errorf("транскрипт повреждён: %w", err)
 	}
 	result := Summary{Model: model}
-	budget := window - estimateTokens(promptMain) - outputReserve
+	budget := window - estimateTokens(prompt) - outputReserve
 	if estimateTokens(compact.String()) <= budget {
-		content, err := c.call(ctx, config, promptMain, compact.String(), 0)
+		content, err := c.call(ctx, config, prompt, compact.String(), 0)
 		if err != nil {
 			return Summary{}, err
 		}
@@ -187,7 +189,7 @@ func (c *Client) Summary(ctx context.Context, config Config, transcript []byte) 
 			}
 			fmt.Fprintf(&reduce, "--- Часть %d из %d ---\n%s", i+1, len(answers), answer)
 		}
-		content, err := c.call(ctx, config, promptMain, reduce.String(), 0)
+		content, err := c.call(ctx, config, prompt, reduce.String(), 0)
 		if err != nil {
 			return Summary{}, err
 		}

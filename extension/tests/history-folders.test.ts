@@ -508,10 +508,43 @@ describe("folder settings", () => {
     expect(save).toHaveBeenCalledWith("daily", {
       titleTemplate: field.value,
       retentionDays: 0,
+      summaryTemplate: "",
       autoSummary: true,
       autoRecord: false,
       livePanel: false,
     });
+  });
+
+  it("выбирает шаблон саммари папки из шаблонов приложения", async () => {
+    vi.spyOn(api, "listSummaryTemplates").mockResolvedValue({
+      defaultId: "work-call",
+      templates: [
+        { id: "work-call", name: "Рабочий созвон", prompt: "", builtIn: true, modified: false },
+        { id: "custom-1", name: "Дейли", prompt: "", builtIn: false, modified: false },
+      ],
+    });
+    const save = vi.spyOn(api, "setFolderSettings").mockResolvedValue(folders[0]);
+    settings("", 0, false);
+    await settle();
+    const select = document.querySelector<HTMLSelectElement>("#folder-summary-template")!;
+
+    expect([...select.options].map((o) => o.textContent)).toEqual([
+      "По умолчанию — Рабочий созвон",
+      "Рабочий созвон",
+      "Дейли",
+    ]);
+    expect(select.value).toBe("");
+    expect(document.querySelector(".folder-templates-link a")?.getAttribute("href")).toBe(
+      "settings.html#templates",
+    );
+    select.value = "custom-1";
+    select.dispatchEvent(new Event("change"));
+    await settle();
+
+    expect(save).toHaveBeenCalledWith(
+      "daily",
+      expect.objectContaining({ summaryTemplate: "custom-1" }),
+    );
   });
 
   it("inserts topic with a separator, prevents duplicates and saves auto-summary", async () => {
@@ -548,6 +581,7 @@ describe("folder settings", () => {
     expect(save).toHaveBeenCalledWith("daily", {
       titleTemplate: "Дейли: {topic}",
       retentionDays: 0,
+      summaryTemplate: "",
       autoSummary: true,
       autoRecord: false,
       livePanel: false,
@@ -786,6 +820,7 @@ describe("folder settings", () => {
       autoSummary: false,
       titleTemplate: "Новое название",
       retentionDays: 0,
+      summaryTemplate: "",
     });
     expect(record.getAttribute("aria-checked")).toBe("false");
     expect(live.getAttribute("aria-checked")).toBe("true");
@@ -844,6 +879,7 @@ describe("folder settings", () => {
     expect(api.setFolderSettings).toHaveBeenLastCalledWith("daily", {
       titleTemplate: "Новый шаблон",
       retentionDays: 60,
+      summaryTemplate: "",
       autoRecord: true,
       livePanel: true,
       autoSummary: false,

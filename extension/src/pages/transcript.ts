@@ -8,10 +8,16 @@ import type {
   LiveTranscriptResult,
   SummaryJob,
   SummaryResult,
+  SummaryTemplateList,
   TranscriptResult,
 } from "@shared/types";
-import { formatDateTime, getErrorMessage, plural } from "@shared/utils";
-import { createSummaryEditor, type SummaryCommand, type SummaryEditor } from "./summary-editor";
+import { formatDateTime, getErrorMessage, plural, selectOption } from "@shared/utils";
+import {
+  createSummaryEditor,
+  mountSummaryToolbar,
+  type SummaryEditor,
+  syncSummaryToolbar,
+} from "./summary-editor";
 
 let apiClient: SttApiClient;
 let transcript: TranscriptResult;
@@ -23,6 +29,9 @@ let summaryEditing = false;
 let summarySaving = false;
 let summaryGenerating = false;
 let summaryBaseline = "";
+/** null — desktop без шаблонов: генерация идёт без выбора. */
+let summaryTemplates: SummaryTemplateList | null = null;
+let selectedTemplateId = "";
 let transcriptIsFinal = false;
 let llmConfigured = false;
 let livePollTimer: ReturnType<typeof setInterval> | null = null;
@@ -134,6 +143,7 @@ async function initializeFinalFeatures() {
   if (finalFeaturesInitialized) return;
   finalFeaturesInitialized = true;
   await loadSummary();
+  await loadSummaryTemplates();
   try {
     const job = (await apiClient.getSession(sessionId)).summaryJob;
     if (job?.running) {
@@ -186,6 +196,46 @@ async function loadSummary() {
     // Саммари ещё нет.
   }
   renderSummary();
+}
+
+/** Предлагаем шаблон, которым сделано саммари, иначе — шаблон папки, иначе — по умолчанию. */
+async function loadSummaryTemplates() {
+  try {
+    const [list, session, folders] = await Promise.all([
+      apiClient.listSummaryTemplates(),
+      apiClient.getSession(sessionId),
+      apiClient.listFolders().catch(() => []),
+    ]);
+    summaryTemplates = list;
+    const known = (id?: string) => (id && list.templates.some((t) => t.id === id) ? id : "");
+    const folder = folders.find((f) => f.id === session.folderId);
+    selectedTemplateId =
+      known(summaryData?.templateId) ||
+      known(folder?.settings?.summaryTemplate) ||
+      known(list.defaultId) ||
+      (list.templates[0]?.id ?? "");
+  } catch {
+    summaryTemplates = null;
+  }
+  renderTemplateSelects();
+}
+
+function renderTemplateSelects() {
+  document
+    .getElementById("summary-template-empty-field")
+    ?.classList.toggle("hidden", !summaryTemplates);
+  const selects = ["summary-template-empty", "summary-template"]
+    .map((id) => document.getElementById(id) as HTMLSelectElement | null)
+    .filter((select) => select !== null);
+  for (const select of selects) {
+    if (!summaryTemplates) {
+      select.replaceChildren();
+      continue;
+    }
+    select.replaceChildren(...summaryTemplates.templates.map((t) => selectOption(t.name, t.id)));
+    select.value = selectedTemplateId;
+  }
+  updateSummaryEditing();
 }
 
 /** Пустое состояние, ход генерации и отметка на вкладке — из summaryData и summaryGenerating. */
@@ -248,6 +298,7 @@ function renderSummary() {
     edited.textContent = "";
   }
   const info: string[] = [];
+  if (summaryData.templateName) info.push(summaryData.templateName);
   if (summaryData.model) info.push(summaryData.model);
   if (summaryData.createdAt) {
     const { date, time } = formatDateTime(new Date(summaryData.createdAt));
@@ -270,6 +321,13 @@ function updateSummaryEditing() {
   for (const id of ["btn-regenerate", "btn-copy-summary", "btn-edit-summary"]) {
     document.getElementById(id)!.classList.toggle("hidden", summaryEditing);
   }
+  const templateSelect = document.getElementById("summary-template") as HTMLSelectElement | null;
+  if (templateSelect) {
+    templateSelect.classList.toggle("hidden", summaryEditing || !summaryTemplates);
+    templateSelect.disabled = summaryGenerating;
+  }
+  const emptySelect = document.getElementById("summary-template-empty") as HTMLSelectElement | null;
+  if (emptySelect) emptySelect.disabled = summaryGenerating;
   (document.getElementById("btn-edit-summary") as HTMLButtonElement).disabled = summaryGenerating;
   for (const id of ["btn-save-summary", "btn-cancel-summary"]) {
     const btn = document.getElementById(id) as HTMLButtonElement;
@@ -279,46 +337,11 @@ function updateSummaryEditing() {
   const save = document.getElementById("btn-save-summary")!;
   save.classList.toggle("btn-spinner", summarySaving);
   save.textContent = summarySaving ? "Сохранение…" : "Сохранить";
-  for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-summary-command]")) {
-    const command = btn.dataset.summaryCommand as SummaryCommand;
-    btn.disabled = summarySaving;
-    if (command !== "undo" && command !== "redo") {
-      btn.setAttribute("aria-pressed", String(summaryEditor?.isActive(command) ?? false));
-    }
-  }
+  syncSummaryToolbar(document.getElementById("summary-toolbar")!, summaryEditor, summarySaving);
 }
 
 function createSummaryToolbar() {
-  const actions: [SummaryCommand, string, string][] = [
-    ["bold", "Жирный (⌘B / Ctrl+B)", "M6 3h5a4 4 0 0 1 0 8H6z M6 11h6a4 4 0 0 1 0 8H6z"],
-    ["italic", "Курсив (⌘I / Ctrl+I)", "M10 3h8 M6 19h8 M14 3 10 19"],
-    ["heading2", "Заголовок 2", "M3 4v16 M12 4v16 M3 12h9 M16 13c0-4 6-4 6 0 0 2-6 4-6 7h6"],
-    ["heading3", "Заголовок 3", "M3 4v16 M12 4v16 M3 12h9 M16 11c7-3 8 5 2 5 6 0 5 7-2 4"],
-    ["bulletList", "Маркированный список", "M9 5h12 M9 12h12 M9 19h12 M3 5h1 M3 12h1 M3 19h1"],
-    [
-      "orderedList",
-      "Нумерованный список",
-      "M10 5h11 M10 12h11 M10 19h11 M3 3h1v6 M2 14c4-3 6 1 3 3l-3 3h5",
-    ],
-    ["undo", "Отменить (⌘Z / Ctrl+Z)", "M8 4 3 9l5 5 M3 9h11a6 6 0 0 1 0 12"],
-    ["redo", "Повторить (⌘⇧Z / Ctrl+Shift+Z)", "m16 4 5 5-5 5 M21 9H10a6 6 0 0 0 0 12"],
-  ];
-  const toolbar = document.getElementById("summary-toolbar")!;
-  for (const [command, label, path] of actions) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.title = label;
-    btn.setAttribute("aria-label", label);
-    btn.dataset.summaryCommand = command;
-    const icon = pencilIcon();
-    icon.setAttribute("viewBox", "0 0 24 24");
-    icon.querySelector("path")!.setAttribute("d", path);
-    icon.querySelector("path")!.setAttribute("stroke-width", "2");
-    btn.append(icon);
-    btn.addEventListener("mousedown", (event) => event.preventDefault());
-    btn.addEventListener("click", () => summaryEditor?.command(command));
-    toolbar.append(btn);
-  }
+  mountSummaryToolbar(document.getElementById("summary-toolbar")!, () => summaryEditor);
 }
 
 function startSummaryEditing() {
@@ -414,7 +437,7 @@ async function handleGenerateSummary() {
     return;
   setSummaryGenerating(true);
   try {
-    await apiClient.generateSummary(sessionId);
+    await apiClient.generateSummary(sessionId, summaryTemplates ? selectedTemplateId : undefined);
     watchSummaryJob();
   } catch (err: unknown) {
     setSummaryGenerating(false);
@@ -777,3 +800,10 @@ window.addEventListener("pagehide", (event) => {
 
 watchThemeChanges();
 init();
+
+for (const id of ["summary-template-empty", "summary-template"]) {
+  document.getElementById(id)?.addEventListener("change", (event) => {
+    selectedTemplateId = (event.target as HTMLSelectElement).value;
+    renderTemplateSelects();
+  });
+}

@@ -86,9 +86,15 @@
               LLM соберёт итоги, решения и задачи по транскрипту. Со страницы можно уйти — Rechiv
               доделает сам.
             </p>
-            <button id="btn-summary-empty" class="btn btn-primary" type="button">
-              Сделать саммари
-            </button>
+            <div class="summary-start">
+              <label id="summary-template-empty-field" class="summary-template-field hidden">
+                <span>Шаблон</span>
+                <select id="summary-template-empty" class="summary-template-select"></select>
+              </label>
+              <button id="btn-summary-empty" class="btn btn-primary" type="button">
+                Сделать саммари
+              </button>
+            </div>
           </section>
 
           <article id="summary-content" class="summary-content hidden">
@@ -109,6 +115,12 @@
                   Редактировать
                 </button>
                 <button id="btn-copy-summary" class="btn btn-ghost" type="button">Копировать</button>
+                <select
+                  id="summary-template"
+                  class="summary-template-select hidden"
+                  aria-label="Шаблон для перегенерации"
+                  title="Шаблон для перегенерации"
+                ></select>
                 <button id="btn-regenerate" class="btn btn-ghost" type="button">
                   Перегенерировать
                 </button>

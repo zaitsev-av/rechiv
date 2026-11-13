@@ -4,6 +4,8 @@ export interface FolderSettings {
   autoSummary?: boolean;
   titleTemplate?: string;
   retentionDays?: number;
+  /** Пусто — шаблон по умолчанию из настроек приложения. */
+  summaryTemplate?: string;
 }
 
 export interface Folder {
@@ -98,6 +100,23 @@ export interface SummaryResult {
   createdAt: string;
   model: string;
   chunked: boolean;
+  templateId?: string;
+  /** Название шаблона на момент генерации. */
+  templateName?: string;
+}
+
+export interface SummaryTemplate {
+  id: string;
+  name: string;
+  prompt: string;
+  builtIn: boolean;
+  /** Встроенный шаблон отличается от исходного. */
+  modified: boolean;
+}
+
+export interface SummaryTemplateList {
+  defaultId: string;
+  templates: SummaryTemplate[];
 }
 
 export interface VadTimelineEvent {

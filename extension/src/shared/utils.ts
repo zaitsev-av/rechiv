@@ -38,3 +38,11 @@ export function getErrorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   return String(err);
 }
+
+/** new Option() есть не во всех DOM-окружениях тестов. */
+export function selectOption(text: string, value: string): HTMLOptionElement {
+  const option = document.createElement("option");
+  option.textContent = text;
+  option.value = value;
+  return option;
+}

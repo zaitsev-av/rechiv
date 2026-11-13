@@ -16,7 +16,7 @@ import (
 )
 
 type LLM interface {
-	Summary(ctx context.Context, config llm.Config, transcript []byte) (llm.Summary, error)
+	Summary(ctx context.Context, config llm.Config, transcript []byte, prompt string) (llm.Summary, error)
 	Topic(ctx context.Context, config llm.Config, source string) (string, error)
 }
 
@@ -27,19 +27,20 @@ type Files interface {
 }
 
 type Processor struct {
-	store    *store.Store
-	files    Files
-	settings *llm.Settings
-	client   LLM
-	logger   *log.Logger
-	ctx      context.Context
-	wg       sync.WaitGroup
-	mu       sync.Mutex
-	running  map[string]bool
+	store     *store.Store
+	files     Files
+	settings  *llm.Settings
+	templates *llm.Templates
+	client    LLM
+	logger    *log.Logger
+	ctx       context.Context
+	wg        sync.WaitGroup
+	mu        sync.Mutex
+	running   map[string]bool
 }
 
-func New(ctx context.Context, sessions *store.Store, files Files, settings *llm.Settings, client LLM, logger *log.Logger) *Processor {
-	return &Processor{store: sessions, files: files, settings: settings, client: client, logger: logger, ctx: ctx, running: map[string]bool{}}
+func New(ctx context.Context, sessions *store.Store, files Files, settings *llm.Settings, templates *llm.Templates, client LLM, logger *log.Logger) *Processor {
+	return &Processor{store: sessions, files: files, settings: settings, templates: templates, client: client, logger: logger, ctx: ctx, running: map[string]bool{}}
 }
 
 type plan struct {
@@ -94,13 +95,18 @@ func (p *Processor) Resume() {
 }
 
 // GenerateSummary запускает саммари по кнопке; false — оно уже идёт.
-func (p *Processor) GenerateSummary(sessionID string) (bool, error) {
+func (p *Processor) GenerateSummary(sessionID, templateID string) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.running[sessionID] {
 		return false, nil
 	}
-	if err := p.store.SetSummaryJob(sessionID, &domain.SummaryJob{Running: true}); err != nil {
+	if templateID != "" {
+		if _, err := p.templates.Resolve(templateID, ""); err != nil {
+			return false, err
+		}
+	}
+	if err := p.store.SetSummaryJob(sessionID, &domain.SummaryJob{Running: true, TemplateID: templateID}); err != nil {
 		return false, err
 	}
 	p.startSummaryLocked(sessionID)
@@ -120,8 +126,8 @@ func (p *Processor) startSummaryLocked(sessionID string) {
 	p.wg.Go(func() {
 		err := p.summary(sessionID)
 		p.mu.Lock()
-		delete(p.running, sessionID)
-		p.mu.Unlock()
+		defer p.mu.Unlock()
+		defer delete(p.running, sessionID)
 		if p.ctx.Err() != nil {
 			return
 		}
@@ -148,7 +154,15 @@ func (p *Processor) summary(sessionID string) error {
 	if err != nil {
 		return err
 	}
-	summary, err := p.client.Summary(p.ctx, config, transcript)
+	session, err := p.store.Get(sessionID)
+	if err != nil {
+		return err
+	}
+	explicitID := ""
+	if session.SummaryJob != nil {
+		explicitID = session.SummaryJob.TemplateID
+	}
+	summary, err := p.generate(session, config, transcript, explicitID)
 	if err != nil {
 		return err
 	}
@@ -191,7 +205,7 @@ func (p *Processor) run(sessionID string) {
 
 	var summaryText string
 	if work.summary {
-		summary, err := p.client.Summary(p.ctx, config, transcript)
+		summary, err := p.generate(session, config, transcript, "")
 		if err == nil {
 			// За время генерации пользователь мог сохранить свою версию — её не трогаем.
 			_, err = p.files.WriteSummary(sessionID, summary, true)
@@ -231,4 +245,21 @@ func (p *Processor) run(sessionID string) {
 			result.TopicFailed = true
 		}
 	}
+}
+
+func (p *Processor) generate(session *domain.Session, config llm.Config, transcript []byte, explicitID string) (llm.Summary, error) {
+	folderTemplate := ""
+	for _, folder := range p.store.Folders() {
+		if folder.ID == session.FolderID {
+			folderTemplate = folder.Settings.SummaryTemplate
+			break
+		}
+	}
+	template, err := p.templates.Resolve(explicitID, folderTemplate)
+	if err != nil {
+		return llm.Summary{}, err
+	}
+	summary, err := p.client.Summary(p.ctx, config, transcript, template.Prompt)
+	summary.TemplateID, summary.TemplateName = template.ID, template.Name
+	return summary, err
 }

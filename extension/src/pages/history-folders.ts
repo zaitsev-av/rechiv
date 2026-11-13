@@ -1,6 +1,6 @@
 import type { SttApiClient } from "@shared/api-client";
 import type { Folder, FolderSettings, SessionInfo } from "@shared/types";
-import { formatDateTime, plural } from "@shared/utils";
+import { formatDateTime, plural, selectOption } from "@shared/utils";
 
 const linkIcon =
   '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>';
@@ -44,6 +44,7 @@ const settingsOf = (folder: Folder): Required<FolderSettings> => ({
   autoSummary: false,
   titleTemplate: "",
   retentionDays: 0,
+  summaryTemplate: "",
   ...folder.settings,
 });
 
@@ -1502,7 +1503,48 @@ export class HistoryFolders {
     summaryToggle.setAttribute("aria-checked", String(settings.draft.autoSummary));
     summaryToggle.disabled = true;
     summaryRow.append(summaryCopy, summaryToggle);
-    summary.append(element("h3", "", "Саммари"), summaryRow);
+    const templateRow = element("div", "folder-settings-row folder-summary-template");
+    const templateLabel = element("label", "folder-field", "Шаблон саммари");
+    templateLabel.append(element("small", "folder-hint", "Для автосаммари и по кнопке"));
+    const templateSelect = element("select", "folder-select");
+    templateSelect.id = "folder-summary-template";
+    templateLabel.htmlFor = templateSelect.id;
+    templateSelect.disabled = true;
+    templateSelect.append(selectOption("Загрузка…", ""));
+    templateSelect.addEventListener("change", () => {
+      change({ summaryTemplate: templateSelect.value });
+    });
+    templateRow.append(templateLabel, templateSelect);
+    const templatesLink = element("a", "folder-hint-link", "Настроить шаблоны");
+    templatesLink.href = "settings.html#templates";
+    const templatesHint = element("p", "folder-hint folder-templates-link");
+    templatesHint.append(templatesLink);
+    let templateIds: string[] | null = null;
+    const syncSummaryTemplate = () => {
+      if (!templateIds) return;
+      const value = settings.draft.summaryTemplate;
+      // Удалённый шаблон desktop заменяет шаблоном по умолчанию — так и показываем.
+      templateSelect.value = templateIds.includes(value) ? value : "";
+    };
+    void this.api
+      .listSummaryTemplates()
+      .then((list) => {
+        if (!dialog.isConnected) return;
+        const fallback = list.templates.find((t) => t.id === list.defaultId);
+        templateSelect.replaceChildren(
+          selectOption(`По умолчанию — ${fallback?.name ?? "Рабочий созвон"}`, ""),
+          ...list.templates.map((t) => selectOption(t.name, t.id)),
+        );
+        templateIds = list.templates.map((t) => t.id);
+        templateSelect.disabled = false;
+        syncSummaryTemplate();
+      })
+      .catch(() => {
+        // Старый desktop без шаблонов.
+        templateRow.hidden = true;
+        templatesHint.hidden = true;
+      });
+    summary.append(element("h3", "", "Саммари"), summaryRow, templateRow, templatesHint);
     void this.api
       .getLlmSettings()
       .then((llm) => {
@@ -1618,6 +1660,7 @@ export class HistoryFolders {
       autoRecord.toggle.setAttribute("aria-checked", String(settings.draft.autoRecord));
       livePanel.toggle.setAttribute("aria-checked", String(settings.draft.livePanel));
       summaryToggle.setAttribute("aria-checked", String(settings.draft.autoSummary));
+      syncSummaryTemplate();
       status.textContent = settings.pending || settings.saving ? "Сохраняем…" : settings.message;
       status.classList.toggle("folder-error", settings.error);
       syncTemplate();

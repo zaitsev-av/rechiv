@@ -445,6 +445,10 @@ func (s *Store) SetFolderSettings(id string, settings domain.FolderSettings) (do
 		return domain.Folder{}, fmt.Errorf("%w: срок хранения не может быть отрицательным", ErrInvalid)
 	}
 
+	settings.SummaryTemplate = strings.TrimSpace(settings.SummaryTemplate)
+	if utf8.RuneCountInString(settings.SummaryTemplate) > 100 {
+		return domain.Folder{}, fmt.Errorf("%w: id шаблона саммари длиннее 100 символов", ErrInvalid)
+	}
 	settings.TitleTemplate = template
 	folders := copyFolders(s.folders)
 	folders[i].Settings = settings

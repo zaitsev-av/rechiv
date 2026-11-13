@@ -8,6 +8,8 @@ import type {
   SessionInfo,
   SummaryJob,
   SummaryResult,
+  SummaryTemplate,
+  SummaryTemplateList,
   TranscriptResult,
   VadTimeline,
 } from "./types";
@@ -62,6 +64,11 @@ export interface LlmSettings {
 }
 
 /** apiKey не передан — desktop оставит сохранённый ключ. */
+export interface SummaryTemplateInput {
+  name: string;
+  prompt: string;
+}
+
 export interface LlmSettingsInput {
   url: string;
   model: string;
@@ -170,8 +177,36 @@ export class SttApiClient {
   }
 
   /** Запускает саммари в desktop; ход и ошибку отдаёт summaryJob сессии. */
-  async generateSummary(sessionId: string): Promise<SummaryJob> {
-    return this._jsonRequest(`/sessions/${encodeURIComponent(sessionId)}/summary/generate`, "POST");
+  async generateSummary(sessionId: string, templateId?: string): Promise<SummaryJob> {
+    return this._jsonRequest(
+      `/sessions/${encodeURIComponent(sessionId)}/summary/generate`,
+      "POST",
+      templateId ? { templateId } : undefined,
+    );
+  }
+
+  async listSummaryTemplates(): Promise<SummaryTemplateList> {
+    return this._jsonRequest("/settings/summary-templates", "GET");
+  }
+
+  async createSummaryTemplate(input: SummaryTemplateInput): Promise<SummaryTemplate> {
+    return this._jsonRequest("/settings/summary-templates", "POST", input);
+  }
+
+  async updateSummaryTemplate(id: string, input: SummaryTemplateInput): Promise<SummaryTemplate> {
+    return this._jsonRequest(`/settings/summary-templates/${encodeURIComponent(id)}`, "PUT", input);
+  }
+
+  /** Свой шаблон удаляется, встроенный возвращается к исходному тексту. */
+  async deleteSummaryTemplate(id: string): Promise<SummaryTemplate | null> {
+    const path = `/settings/summary-templates/${encodeURIComponent(id)}`;
+    const response = await this._fetchCore(path, { method: "DELETE" });
+    if (!response.ok) throw new Error(await errorDetail(response, `DELETE ${path}`));
+    return response.status === 204 ? null : response.json();
+  }
+
+  async setDefaultSummaryTemplate(id: string): Promise<{ defaultId: string }> {
+    return this._jsonRequest("/settings/summary-templates/default", "PUT", { id });
   }
 
   private async _jsonRequest<T>(path: string, method: string, body?: unknown): Promise<T> {

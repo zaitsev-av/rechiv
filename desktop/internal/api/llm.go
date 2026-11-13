@@ -15,7 +15,7 @@ type llmClient interface {
 }
 
 type summaryGenerator interface {
-	GenerateSummary(sessionID string) (bool, error)
+	GenerateSummary(sessionID, templateID string) (bool, error)
 }
 
 // WithSummaries отдаёт саммари по кнопке фоновой задаче desktop: уход со страницы её не прерывает.
@@ -123,6 +123,19 @@ func (s *Server) generateSummary(w http.ResponseWriter, r *http.Request) {
 	if !s.llmReady(w) {
 		return
 	}
+	var body struct {
+		TemplateID string `json:"templateId"`
+	}
+	if err := decodeOptionalJSON(r, &body); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if body.TemplateID != "" {
+		if _, err := s.summaryTemplates.Resolve(body.TemplateID, ""); err != nil {
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
+	}
 	id := r.PathValue("id")
 	session, err := s.controller.Store().Get(id)
 	if err != nil {
@@ -150,9 +163,13 @@ func (s *Server) generateSummary(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusServiceUnavailable, "Генерация саммари недоступна")
 		return
 	}
-	if _, err := s.summaries.GenerateSummary(id); err != nil {
+	if _, err := s.summaries.GenerateSummary(id, body.TemplateID); err != nil {
+		if errors.Is(err, llm.ErrTemplateNotFound) {
+			writeError(w, http.StatusUnprocessableEntity, err.Error())
+			return
+		}
 		s.storeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusAccepted, domain.SummaryJob{Running: true})
+	writeJSON(w, http.StatusAccepted, domain.SummaryJob{Running: true, TemplateID: body.TemplateID})
 }

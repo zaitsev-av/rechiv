@@ -35,9 +35,11 @@ type fakeLLM struct {
 	summaryErr  error
 	topicErr    error
 	topicSource string
+	prompt      string
 }
 
-func (f *fakeLLM) Summary(context.Context, llm.Config, []byte) (llm.Summary, error) {
+func (f *fakeLLM) Summary(_ context.Context, _ llm.Config, _ []byte, prompt string) (llm.Summary, error) {
+	f.prompt = prompt
 	return llm.Summary{Content: "# Итоги"}, f.summaryErr
 }
 
@@ -71,7 +73,7 @@ func setup(t *testing.T, settings domain.FolderSettings) fixture {
 	require.NoError(t, err)
 	client := &fakeLLM{}
 	f := files{dir}
-	return fixture{sessions, f, llmSettings, client, New(context.Background(), sessions, f, llmSettings, client, log.New(io.Discard, "", 0)), folder}
+	return fixture{sessions, f, llmSettings, client, New(context.Background(), sessions, f, llmSettings, llm.NewTemplates(dir, nil), client, log.New(io.Discard, "", 0)), folder}
 }
 
 func (f fixture) session(t *testing.T) *domain.Session {
@@ -151,20 +153,20 @@ func TestGenerateSummary(t *testing.T) {
 	session := f.session(t)
 	require.NoError(t, os.WriteFile(f.files.SummaryPath(session.SessionID), []byte(`{"content":"старое"}`), 0o600))
 
-	started, err := f.processor.GenerateSummary(session.SessionID)
+	started, err := f.processor.GenerateSummary(session.SessionID, "")
 	require.NoError(t, err)
 	assert.True(t, started)
 	f.processor.Wait()
 
 	raw, err := os.ReadFile(f.files.SummaryPath(session.SessionID))
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"content":"# Итоги","createdAt":"","model":"","chunked":false}`, string(raw), "перегенерация заменяет саммари")
+	assert.JSONEq(t, `{"content":"# Итоги","createdAt":"","model":"","chunked":false,"templateId":"work-call","templateName":"Рабочий созвон"}`, string(raw), "перегенерация заменяет саммари")
 	done, err := f.store.Get(session.SessionID)
 	require.NoError(t, err)
 	assert.Nil(t, done.SummaryJob)
 
 	f.client.summaryErr = errors.New("Неверный API-токен")
-	_, err = f.processor.GenerateSummary(session.SessionID)
+	_, err = f.processor.GenerateSummary(session.SessionID, "")
 	require.NoError(t, err)
 	f.processor.Wait()
 	done, err = f.store.Get(session.SessionID)
@@ -184,4 +186,90 @@ func TestResumeSummary(t *testing.T) {
 	assert.Nil(t, done.SummaryJob, "прерванное выходом саммари доделывается")
 	_, err = os.Stat(f.files.SummaryPath(session.SessionID))
 	assert.NoError(t, err)
+}
+
+func TestSummaryTemplateChain(t *testing.T) {
+	for _, tc := range []struct {
+		name, explicit, folder, want string
+		auto                         bool
+	}{
+		{"explicit", "brief", "one-on-one", "brief", false},
+		{"folder", "", "one-on-one", "one-on-one", false},
+		{"default", "", "", "interview", false},
+		{"deleted folder template", "", "deleted", "interview", false},
+		{"auto folder", "", "one-on-one", "one-on-one", true},
+		{"auto default", "", "deleted", "interview", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, domain.FolderSettings{AutoSummary: tc.auto, SummaryTemplate: tc.folder})
+			require.NoError(t, f.processor.templates.SetDefault("interview"))
+			session := f.session(t)
+			if tc.auto {
+				f.complete(t, session)
+			} else {
+				_, err := f.processor.GenerateSummary(session.SessionID, tc.explicit)
+				require.NoError(t, err)
+				f.processor.Wait()
+			}
+			raw, err := os.ReadFile(f.files.SummaryPath(session.SessionID))
+			require.NoError(t, err)
+			var summary llm.Summary
+			require.NoError(t, json.Unmarshal(raw, &summary))
+			template, err := f.processor.templates.Resolve(tc.want, "")
+			require.NoError(t, err)
+			require.Equal(t, template.Prompt, f.client.prompt)
+			require.Equal(t, template.ID, summary.TemplateID)
+			require.Equal(t, template.Name, summary.TemplateName)
+		})
+	}
+}
+
+func TestExplicitTemplateSurvivesResume(t *testing.T) {
+	f := setup(t, domain.FolderSettings{SummaryTemplate: "one-on-one"})
+	session := f.session(t)
+	custom, err := f.processor.templates.Create("Моё название", "Моя инструкция")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f.processor.ctx = ctx
+	f.client.summaryErr = context.Canceled
+	_, err = f.processor.GenerateSummary(session.SessionID, custom.ID)
+	require.NoError(t, err)
+	f.processor.Wait()
+	reopened, err := store.New(f.files.dir)
+	require.NoError(t, err)
+	saved, err := reopened.Get(session.SessionID)
+	require.NoError(t, err)
+	require.Equal(t, &domain.SummaryJob{Running: true, TemplateID: custom.ID}, saved.SummaryJob)
+	client := &fakeLLM{}
+	resumed := New(context.Background(), reopened, f.files, f.settings, llm.NewTemplates(f.files.dir, nil), client, log.New(io.Discard, "", 0))
+	resumed.Resume()
+	resumed.Wait()
+	require.Equal(t, custom.Prompt, client.prompt)
+	raw, err := os.ReadFile(f.files.SummaryPath(session.SessionID))
+	require.NoError(t, err)
+	var summary llm.Summary
+	require.NoError(t, json.Unmarshal(raw, &summary))
+	require.Equal(t, custom.ID, summary.TemplateID)
+	require.Equal(t, custom.Name, summary.TemplateName)
+	saved, err = reopened.Get(session.SessionID)
+	require.NoError(t, err)
+	require.Nil(t, saved.SummaryJob)
+}
+
+func TestBrokenTemplateFileDoesNotBreakSummary(t *testing.T) {
+	f := setup(t, domain.FolderSettings{AutoSummary: true, SummaryTemplate: "brief"})
+	require.NoError(t, os.WriteFile(filepath.Join(f.files.dir, "summary_templates.json"), []byte(`{`), 0o600))
+	session := f.session(t)
+	done := f.complete(t, session)
+	require.Equal(t, &domain.AutoProcessing{SummaryReady: true}, done.AutoProcessing)
+	_, err := f.processor.GenerateSummary(session.SessionID, "brief")
+	require.NoError(t, err)
+	f.processor.Wait()
+	raw, err := os.ReadFile(f.files.SummaryPath(session.SessionID))
+	require.NoError(t, err)
+	var summary llm.Summary
+	require.NoError(t, json.Unmarshal(raw, &summary))
+	require.Equal(t, "work-call", summary.TemplateID)
+	require.Equal(t, "Рабочий созвон", summary.TemplateName)
 }

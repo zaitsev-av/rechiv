@@ -1,5 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { LiveTranscriptResult, SummaryResult, TranscriptResult } from "../src/shared/types";
+import type {
+  Folder,
+  LiveTranscriptResult,
+  SummaryResult,
+  SummaryTemplateList,
+  TranscriptResult,
+} from "../src/shared/types";
 import { chromeMock } from "./setup";
 
 const editorMock = vi.hoisted(() => ({
@@ -11,7 +17,8 @@ const editorMock = vi.hoisted(() => ({
   command: vi.fn(),
   destroy: vi.fn(),
 }));
-vi.mock("../src/pages/summary-editor", () => ({
+vi.mock("../src/pages/summary-editor", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/pages/summary-editor")>()),
   createSummaryEditor: (_container: HTMLElement, onChange: () => void) => {
     editorMock.onChange = onChange;
     editorMock.showMarkdown.mockImplementation((markdown: string) => {
@@ -67,7 +74,8 @@ const mockTranscript: TranscriptResult = {
 async function loadTranscriptModule(
   apiResponse: TranscriptResult | LiveTranscriptResult = mockTranscript,
   summary: SummaryResult = savedSummary,
-  session: { summaryJob?: { running?: boolean; error?: string } } = {},
+  session: { folderId?: string; summaryJob?: { running?: boolean; error?: string } } = {},
+  templates?: { list: SummaryTemplateList; folders: Folder[] },
 ) {
   let generated = false;
   document.body.innerHTML = `
@@ -96,6 +104,8 @@ async function loadTranscriptModule(
         <div id="summary-toolbar"></div>
         <button id="btn-edit-summary"></button>
         <button id="btn-copy-summary"></button>
+        <select id="summary-template-empty"></select>
+        <select id="summary-template" class="hidden"></select>
         <button id="btn-regenerate"></button>
         <button id="btn-cancel-summary" class="hidden"></button>
         <button id="btn-save-summary" class="hidden"></button>
@@ -123,6 +133,8 @@ async function loadTranscriptModule(
     ok: true,
     json: async () => {
       const path = String(url);
+      if (templates && path.endsWith("/settings/summary-templates")) return templates.list;
+      if (templates && path.endsWith("/folders")) return templates.folders;
       if (path.endsWith("/settings/llm"))
         return { url: "", model: "m", apiKey: "k", configured: true };
       if (path.endsWith("/summary/generate")) {
@@ -454,6 +466,61 @@ describe("transcript page (module integration)", () => {
     const cancelled = new Event("beforeunload", { cancelable: true });
     window.dispatchEvent(cancelled);
     expect(cancelled.defaultPrevented).toBe(false);
+  });
+});
+
+describe("transcript page: шаблоны саммари", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const list: SummaryTemplateList = {
+    defaultId: "work-call",
+    templates: [
+      { id: "work-call", name: "Рабочий созвон", prompt: "", builtIn: true, modified: false },
+      { id: "brief", name: "Кратко", prompt: "", builtIn: true, modified: false },
+    ],
+  };
+  const folders: Folder[] = [
+    { id: "f1", name: "Дейли", color: 0, rules: [], settings: { summaryTemplate: "brief" } },
+  ];
+
+  it("предлагает шаблон, которым сделано саммари, и перегенерирует выбранным", async () => {
+    await loadTranscriptModule(
+      mockTranscript,
+      { ...savedSummary, templateId: "work-call", templateName: "Рабочий созвон" },
+      { folderId: "f1" },
+      { list, folders },
+    );
+    const select = document.getElementById("summary-template") as HTMLSelectElement;
+
+    expect(select.value).toBe("work-call");
+    expect(select.classList.contains("hidden")).toBe(false);
+    expect(document.getElementById("summary-info")!.textContent).toContain("Рабочий созвон");
+    select.value = "brief";
+    select.dispatchEvent(new Event("change"));
+    button("btn-regenerate").click();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(JSON.parse(String(summaryGenerations()[0][1]?.body))).toEqual({ templateId: "brief" });
+  });
+
+  it("без саммари берёт шаблон папки", async () => {
+    await loadTranscriptModule(
+      mockTranscript,
+      null as unknown as SummaryResult,
+      { folderId: "f1" },
+      {
+        list,
+        folders,
+      },
+    );
+
+    expect((document.getElementById("summary-template-empty") as HTMLSelectElement).value).toBe(
+      "brief",
+    );
   });
 });
 
