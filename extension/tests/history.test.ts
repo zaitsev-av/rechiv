@@ -266,7 +266,7 @@ describe("history page (module integration)", () => {
     const displayedTitle = card.querySelector(".session-title")!.textContent;
     expect(displayedTitle).toBe(title || "Без названия");
     expect(writeText).toHaveBeenCalledExactlyOnceWith(
-      `Созвон Rechiv «${displayedTitle}», 14.03.2026 08:05, id: s1`,
+      `Созвон Rechiv «${displayedTitle}», 14.03.2026 08:05 — http://rechiv.localhost:9876/transcript.html?sessionId=s1`,
     );
     expect(location.href).toBe(before);
     expect(open).not.toHaveBeenCalled();

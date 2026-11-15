@@ -1,4 +1,5 @@
 import type { SttApiClient } from "@shared/api-client";
+import { sessionClipboardText } from "@shared/session-link";
 import type { Folder, FolderSettings, SessionInfo } from "@shared/types";
 import { formatDateTime, plural, selectOption } from "@shared/utils";
 
@@ -19,6 +20,7 @@ function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: strin
   node.textContent = text;
   return node;
 }
+const COPY_LABEL = "Скопировать ссылку на созвон";
 function button(text: string, action: () => void, className = "folder-menu-item") {
   const node = element("button", className, text);
   node.type = "button";
@@ -424,20 +426,14 @@ export class HistoryFolders {
         this.run(
           async () => {
             try {
-              const title =
-                card.querySelector(".session-title")?.textContent ||
-                session.title ||
-                "Без названия";
-              const { date, time } = formatDateTime(new Date(session.createdAt));
-              await navigator.clipboard.writeText(
-                `Созвон Rechiv «${title}», ${date} ${time}, id: ${session.sessionId}`,
-              );
+              const title = card.querySelector(".session-title")?.textContent || session.title;
+              await navigator.clipboard.writeText(sessionClipboardText({ ...session, title }));
               feedback.textContent = "Скопировано";
               copy.title = "Скопировано";
               clearTimeout(copiedTimer);
               copiedTimer = setTimeout(() => {
                 feedback.textContent = "";
-                copy.title = "Скопировать для агента";
+                copy.title = COPY_LABEL;
               }, 1500);
             } finally {
               copy.disabled = false;
@@ -468,7 +464,7 @@ export class HistoryFolders {
     remove.innerHTML =
       '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7M14 10v7"/></svg>';
     for (const [control, label] of [
-      [copy, "Скопировать для агента"],
+      [copy, COPY_LABEL],
       [remove, "Удалить созвон"],
     ] as const) {
       control.title = label;

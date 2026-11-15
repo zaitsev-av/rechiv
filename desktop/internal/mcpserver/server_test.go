@@ -41,6 +41,10 @@ func TestNewServerContract(t *testing.T) {
 		names = append(names, tool.Name)
 		is.True(tool.Annotations.ReadOnlyHint)
 		is.NotNil(tool.OutputSchema)
+		if tool.Name == "rechiv_get_summary" {
+			is.Contains(tool.Description, "Метки [ЧЧ:ММ:СС] в тексте — время начала реплик транскрипта")
+			is.Contains(tool.Description, "rechiv_get_transcript с параметрами from/to")
+		}
 		input, err := json.Marshal(tool.InputSchema)
 		is.NoError(err)
 		switch tool.Name {

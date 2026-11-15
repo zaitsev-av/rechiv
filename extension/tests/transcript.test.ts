@@ -74,13 +74,20 @@ const mockTranscript: TranscriptResult = {
 async function loadTranscriptModule(
   apiResponse: TranscriptResult | LiveTranscriptResult = mockTranscript,
   summary: SummaryResult = savedSummary,
-  session: { folderId?: string; summaryJob?: { running?: boolean; error?: string } } = {},
+  session: {
+    folderId?: string;
+    title?: string;
+    createdAt?: string;
+    summaryJob?: { running?: boolean; error?: string };
+  } = {},
   templates?: { list: SummaryTemplateList; folders: Folder[] },
 ) {
   let generated = false;
   document.body.innerHTML = `
     <h1 id="title"></h1>
     <p id="info"></p>
+    <button id="btn-copy-link"></button>
+    <span id="copy-link-feedback"></span>
     <div id="live-indicator" class="live-indicator hidden">
       <span id="live-indicator-text"></span>
     </div>
@@ -101,6 +108,7 @@ async function loadTranscriptModule(
       <section id="summary-empty"><p id="summary-empty-text"></p><button id="btn-summary-empty"></button></section>
       <article id="summary-content" class="hidden">
         <span id="summary-info"></span><span id="summary-edited"></span>
+        <label id="summary-cites-toggle" class="hidden"><input id="summary-cites" type="checkbox" checked /></label>
         <div id="summary-toolbar"></div>
         <button id="btn-edit-summary"></button>
         <button id="btn-copy-summary"></button>
@@ -117,6 +125,7 @@ async function loadTranscriptModule(
       <span id="banner-text"></span>
       <button id="banner-close"></button>
     </div>
+    <button id="btn-cite-back" class="hidden"></button>
     <button id="btn-top" class="scroll-top"></button>
   `;
   Object.defineProperty(window, "location", {
@@ -337,6 +346,19 @@ describe("transcript page (module integration)", () => {
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
     button("btn-copy-summary").click();
     expect(writeText).toHaveBeenCalledWith(body.content);
+  });
+
+  it("копирует созвон в том же формате, что карточка в списке", async () => {
+    await loadTranscriptModule(mockTranscript, savedSummary, {
+      title: "Оценка задач",
+      createdAt: new Date(2026, 9, 28, 15, 59).toISOString(),
+    });
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+    button("btn-copy-link").click();
+    expect(writeText).toHaveBeenCalledWith(
+      "Созвон Rechiv «Оценка задач», 28.10.2026 15:59 — http://rechiv.localhost:9876/transcript.html?sessionId=test-1",
+    );
+    expect(document.getElementById("copy-link-feedback")!.textContent).toBe("Скопировано");
   });
 
   it("подтверждает отмену и возвращает сохранённый markdown", async () => {

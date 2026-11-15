@@ -2,10 +2,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSummaryEditor, type SummaryEditor } from "../src/pages/summary-editor";
 
 let editor: SummaryEditor;
-function create() {
+function create(citations = false) {
   const container = document.createElement("div");
   document.body.append(container);
-  editor = createSummaryEditor(container, vi.fn());
+  editor = createSummaryEditor(container, vi.fn(), { citations });
   return container;
 }
 
@@ -101,5 +101,28 @@ const result = 1;
     expect(editor.hasText()).toBe(false);
     editor.showMarkdown("");
     expect(editor.hasText()).toBe(false);
+  });
+});
+
+describe("summary editor: ссылки на реплики", () => {
+  const markdown =
+    "## Решения\n\n- Релиз в пятницу [00:12:34] [00:15:02]\n- [Документ](https://example.com) и [00:01:00](https://example.com/t)";
+
+  it("оформляет метки, не трогая текст и markdown-ссылки", () => {
+    const container = create(true);
+    editor.showMarkdown(markdown);
+
+    const cites = [...container.querySelectorAll<HTMLElement>(".summary-cite")];
+    expect(cites.map((el) => el.dataset.cite)).toEqual(["00:12:34", "00:15:02"]);
+    expect(cites[0].textContent).toBe("12:34");
+    expect(container.querySelectorAll(".cite-bracket")).toHaveLength(4);
+    expect(editor.getMarkdown()).toContain("Релиз в пятницу [00:12:34] [00:15:02]");
+    expect(editor.getMarkdown()).toContain("[00:01:00](https://example.com/t)");
+  });
+
+  it("без опции метки остаются обычным текстом", () => {
+    const container = create();
+    editor.showMarkdown(markdown);
+    expect(container.querySelector(".summary-cite")).toBeNull();
   });
 });

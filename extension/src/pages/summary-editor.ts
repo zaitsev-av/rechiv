@@ -1,5 +1,8 @@
-import { Editor } from "@tiptap/core";
+import { Editor, Extension } from "@tiptap/core";
 import { Markdown } from "@tiptap/markdown";
+import type { Node as PmNode } from "@tiptap/pm/model";
+import { Plugin } from "@tiptap/pm/state";
+import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import StarterKit from "@tiptap/starter-kit";
 
 export type SummaryCommand =
@@ -26,12 +29,64 @@ export interface SummaryEditorOptions {
   label?: string;
   /** Переход в правку ставит курсор в начало; редактору, открытому сразу на правку, это мешает. */
   focusOnEdit?: boolean;
+  /** Метки [ЧЧ:ММ:СС] — ссылки на реплики транскрипта. */
+  citations?: boolean;
 }
+
+/** Метка реплики: [00:12:34]; за ней не должна идти «(» — это markdown-ссылка. */
+export const CITATION_RE = /\[(\d{2}:\d{2}:\d{2})\](?!\()/g;
+
+function citationDecorations(doc: PmNode): DecorationSet {
+  const decorations: Decoration[] = [];
+  doc.descendants((node, pos) => {
+    if (!node.isText || !node.text || node.marks.some((mark) => mark.type.name === "link")) return;
+    for (const match of node.text.matchAll(CITATION_RE)) {
+      const from = pos + match.index;
+      const to = from + match[0].length;
+      // Нулевые часы прячем, как в транскрипте: 00:12:34 → 12:34.
+      const hours = match[1].startsWith("00:") ? 3 : 0;
+      decorations.push(Decoration.inline(from, from + 1 + hours, { class: "cite-bracket" }));
+      decorations.push(
+        Decoration.inline(from + 1 + hours, to - 1, {
+          class: "summary-cite",
+          "data-cite": match[1],
+          title: match[1],
+        }),
+        Decoration.inline(to - 1, to, { class: "cite-bracket" }),
+      );
+    }
+  });
+  return DecorationSet.create(doc, decorations);
+}
+
+/** Текст не меняется: метки остаются обычным текстом, их только оформляют. */
+const Citations = Extension.create({
+  name: "citations",
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        state: {
+          init: (_, state) => citationDecorations(state.doc),
+          apply: (tr, value) => (tr.docChanged ? citationDecorations(tr.doc) : value),
+        },
+        props: {
+          decorations(state) {
+            return this.getState(state);
+          },
+        },
+      }),
+    ];
+  },
+});
+
+// Сериализатор экранирует квадратные скобки; метки должны сохраниться как есть.
+const unescapeCitations = (markdown: string) =>
+  markdown.replace(/\\\[(\d{2}:\d{2}:\d{2})\\\]/g, "[$1]");
 
 export function createSummaryEditor(
   container: HTMLElement,
   onChange: () => void,
-  { label = "Саммари созвона", focusOnEdit = true }: SummaryEditorOptions = {},
+  { label = "Саммари созвона", focusOnEdit = true, citations = false }: SummaryEditorOptions = {},
 ): SummaryEditor {
   const editor = new Editor({
     element: container,
@@ -53,6 +108,7 @@ export function createSummaryEditor(
           });
         },
       }),
+      ...(citations ? [Citations] : []),
     ],
     content: "",
     contentType: "markdown",
@@ -88,7 +144,7 @@ export function createSummaryEditor(
       editor.view.dom.setAttribute("aria-readonly", String(!editable));
       if (editable && focusOnEdit) editor.commands.focus("start", { scrollIntoView: false });
     },
-    getMarkdown: () => editor.getMarkdown().trimEnd(),
+    getMarkdown: () => unescapeCitations(editor.getMarkdown().trimEnd()),
     hasText: () => editor.getText().trim().length > 0,
     command(command) {
       const chain = editor.chain().focus();

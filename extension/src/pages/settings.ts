@@ -9,6 +9,7 @@ import { DESKTOP_URL } from "@shared/config";
 import { applyAppearance, applyDesktopTheme, watchThemeChanges } from "@shared/theme";
 import { getErrorMessage } from "@shared/utils";
 
+import { setupSettingsSections } from "./settings-sections";
 import { SummaryTemplatesPanel } from "./summary-templates";
 
 const $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
@@ -169,3 +170,9 @@ $("#btn-recheck").addEventListener("click", () => void checkHealth());
 watchThemeChanges();
 void load().then(() => checkHealth());
 if (templatesRoot) void new SummaryTemplatesPanel(templatesRoot, api).load();
+
+const sectionsNav = document.getElementById("settings-nav");
+if (sectionsNav)
+  setupSettingsSections(sectionsNav, [
+    ...document.querySelectorAll<HTMLElement>("[data-section-panel]"),
+  ]);

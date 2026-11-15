@@ -2,6 +2,7 @@ import { createPageSttApiClient, type SttApiClient } from "@shared/api-client";
 import { DESKTOP_URL } from "@shared/config";
 import { startInlineEdit } from "@shared/inline-edit";
 import { setupScrollTop } from "@shared/scroll-top";
+import { sessionClipboardText } from "@shared/session-link";
 import { speakerInitials } from "@shared/speaker-initials";
 import { applyDesktopTheme, watchThemeChanges } from "@shared/theme";
 import type {
@@ -12,7 +13,9 @@ import type {
   TranscriptResult,
 } from "@shared/types";
 import { formatDateTime, getErrorMessage, plural, selectOption } from "@shared/utils";
+import { setupCitations } from "./summary-citations";
 import {
+  CITATION_RE,
   createSummaryEditor,
   mountSummaryToolbar,
   type SummaryEditor,
@@ -23,6 +26,7 @@ let apiClient: SttApiClient;
 let transcript: TranscriptResult;
 let sessionId: string;
 let sessionTitle: string = "";
+let sessionCreatedAt = "";
 let summaryData: SummaryResult | null = null;
 let summaryEditor: SummaryEditor | null = null;
 let summaryEditing = false;
@@ -38,6 +42,7 @@ let livePollTimer: ReturnType<typeof setInterval> | null = null;
 let finalFeaturesInitialized = false;
 const hiddenSpeakers = new Set<string>();
 const speakerTones = new Map<string, number>();
+const CITATIONS_KEY = "rechiv.summaryCitations";
 const LIVE_POLL_INTERVAL_MS = 2000;
 const SUMMARY_POLL_INTERVAL_MS = 2000;
 let summaryJobTimer: ReturnType<typeof setInterval> | null = null;
@@ -81,7 +86,9 @@ function updateSummaryButton(configured: boolean) {
 /** Название живёт в сессии; из chrome.storage поднимаем только старые записи. */
 async function loadSessionTitle(): Promise<string> {
   try {
-    return (await apiClient.getSession(sessionId)).title ?? "";
+    const session = await apiClient.getSession(sessionId);
+    sessionCreatedAt = session.createdAt;
+    return session.title ?? "";
   } catch {
     // Сервис недоступен.
     return "";
@@ -285,10 +292,12 @@ function renderSummary() {
     summaryEditor = createSummaryEditor(
       document.getElementById("summary-editor")!,
       updateSummaryEditing,
+      { citations: true },
     );
     createSummaryToolbar();
   }
   summaryEditor.showMarkdown(summaryData.content);
+  renderCitationsToggle();
   const edited = document.getElementById("summary-edited")!;
   edited.classList.toggle("hidden", !summaryData.editedAt);
   if (summaryData.editedAt) {
@@ -662,6 +671,7 @@ function renderSegments() {
       `segment speaker-tone-${getSpeakerTone(seg.speakerId)}` +
       `${seg.error ? " error" : ""}${transcriptIsFinal ? "" : " live-segment"}`;
     div.dataset.speakerId = seg.speakerId;
+    div.dataset.start = seg.start;
 
     const avatarEl = document.createElement("span");
     avatarEl.className = "segment-avatar";
@@ -708,6 +718,23 @@ function getSpeakerTone(speakerId: string): number {
   return tone;
 }
 
+function citationsShown(): boolean {
+  try {
+    return localStorage.getItem(CITATIONS_KEY) !== "hidden";
+  } catch {
+    return true;
+  }
+}
+
+function renderCitationsToggle() {
+  const toggle = document.getElementById("summary-cites-toggle")!;
+  const input = document.getElementById("summary-cites") as HTMLInputElement;
+  const has = new RegExp(CITATION_RE.source).test(summaryData?.content ?? "");
+  toggle.classList.toggle("hidden", !has);
+  input.checked = citationsShown();
+  document.getElementById("summary-editor")!.classList.toggle("cites-hidden", !input.checked);
+}
+
 function updateVisibility() {
   for (const seg of document.querySelectorAll(".segment")) {
     const speakerId = (seg as HTMLElement).dataset.speakerId ?? "";
@@ -719,10 +746,30 @@ document.getElementById("banner-close")?.addEventListener("click", hideBanner);
 
 setupScrollTop(document.getElementById("btn-top")!);
 
+const citations = setupCitations({
+  summary: document.getElementById("summary-editor")!,
+  segments: document.getElementById("segments")!,
+  back: document.getElementById("btn-cite-back") as HTMLButtonElement,
+  isEditing: () => summaryEditing,
+  transcript: () => transcript?.segments ?? [],
+  switchTab,
+});
+
+document.getElementById("summary-cites")!.addEventListener("change", (event) => {
+  const shown = (event.target as HTMLInputElement).checked;
+  try {
+    localStorage.setItem(CITATIONS_KEY, shown ? "shown" : "hidden");
+  } catch {
+    // Без хранилища выбор действует до перезагрузки.
+  }
+  document.getElementById("summary-editor")!.classList.toggle("cites-hidden", !shown);
+});
+
 for (const tab of document.querySelectorAll(".tab")) {
   tab.addEventListener("click", () => {
     const el = tab as HTMLButtonElement;
     if (el.disabled) return;
+    citations.reset();
     switchTab(el.dataset.tab!);
   });
 }
@@ -748,6 +795,21 @@ document.getElementById("btn-copy-summary")!.addEventListener("click", () => {
   const btn = document.getElementById("btn-copy-summary")!;
   btn.textContent = "Скопировано";
   setTimeout(() => (btn.textContent = "Копировать"), 2000);
+});
+
+let copyLinkTimer: ReturnType<typeof setTimeout> | undefined;
+document.getElementById("btn-copy-link")!.addEventListener("click", () => {
+  navigator.clipboard.writeText(
+    sessionClipboardText({
+      sessionId,
+      title: sessionTitle,
+      createdAt: sessionCreatedAt || transcript.recordingStarted,
+    }),
+  );
+  const feedback = document.getElementById("copy-link-feedback")!;
+  feedback.textContent = "Скопировано";
+  clearTimeout(copyLinkTimer);
+  copyLinkTimer = setTimeout(() => (feedback.textContent = ""), 1500);
 });
 
 document.getElementById("btn-download")!.addEventListener("click", () => {

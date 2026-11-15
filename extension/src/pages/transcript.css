@@ -32,10 +32,65 @@ body {
   color: var(--accent-deep);
 }
 
-.meta > #info {
+.info-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.info-row #info {
   margin: 0;
   color: var(--muted);
   font-size: 13px;
+}
+
+/* Как кнопки действий на карточке созвона в списке. */
+.copy-link-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.copy-link {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  padding: 0;
+  color: var(--muted);
+  cursor: pointer;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+}
+
+.copy-link:hover {
+  color: var(--ink);
+  background: var(--surface-soft);
+}
+
+.copy-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.copy-link-feedback {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 6px);
+  padding: 4px 8px;
+  color: var(--ink);
+  font-size: 12px;
+  white-space: nowrap;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+}
+
+.copy-link-feedback:empty {
+  display: none;
 }
 
 .live-indicator {
@@ -545,9 +600,11 @@ body {
 
 .summary-meta {
   display: flex;
+  flex: 1 1 280px;
   flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
+  min-width: 0;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.4;
@@ -1072,5 +1129,153 @@ body {
 }
 
 .summary-toolbar.hidden {
+  display: none;
+}
+
+/* Ссылки на реплики в саммари. */
+.summary-cite,
+.cite-bracket {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 0.78em;
+  font-variant-numeric: tabular-nums;
+}
+
+.summary-content:not(.editing) .cite-bracket {
+  display: none;
+}
+
+.summary-content:not(.editing) .summary-cite {
+  margin-left: 3px;
+  padding: 2px 5px;
+  color: var(--chip-text);
+  white-space: nowrap;
+  vertical-align: 1px;
+  background: var(--chip-bg);
+  border-radius: 6px;
+  cursor: pointer;
+  transition:
+    background 150ms ease,
+    color 150ms ease;
+}
+
+.summary-content:not(.editing) .summary-cite:hover,
+.summary-cite.cite-return {
+  color: var(--accent-deep);
+  background: var(--accent-soft);
+}
+
+.summary-content:not(.editing) .cites-hidden .summary-cite {
+  display: none;
+}
+
+.summary-cites-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.summary-cites-toggle input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.summary-cites-toggle.hidden {
+  display: none;
+}
+
+.cite-peek {
+  position: fixed;
+  z-index: 20;
+  display: grid;
+  width: min(360px, calc(100vw - 24px));
+  padding: 12px 14px;
+  gap: 6px;
+  pointer-events: none;
+  background: var(--surface-raised);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+}
+
+.cite-peek-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.cite-peek-head strong {
+  color: var(--ink);
+}
+
+.cite-peek-head span {
+  color: var(--muted-light);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cite-peek-text {
+  color: var(--ink-soft);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.cite-peek-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.cite-peek-hint:empty {
+  display: none;
+}
+
+.segment.cite-hit {
+  background: var(--accent-soft);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.segment.cite-hit .segment-time {
+  color: var(--accent-deep);
+  font-weight: 600;
+}
+
+.segment.cite-near {
+  background: color-mix(in srgb, var(--accent-soft) 45%, transparent);
+}
+
+.cite-back {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  z-index: 12;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 16px;
+  color: var(--primary-text);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--primary);
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow: var(--shadow-lg);
+  transform: translateX(-50%);
+}
+
+.cite-back:hover {
+  background: var(--primary-hover);
+}
+
+.cite-back:focus-visible {
+  outline: 3px solid var(--accent-glow);
+  outline-offset: 2px;
+}
+
+.cite-back.hidden {
   display: none;
 }

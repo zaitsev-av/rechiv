@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -100,7 +101,7 @@ func TestSummaryFitsContext(t *testing.T) {
 	require.Len(t, fake.requests, 1)
 	assert.Equal(t, "Qwen", fake.requests[0]["model"], "имя модели берётся из списка сервиса")
 	assert.NotContains(t, fake.requests[0], "max_tokens")
-	assert.Equal(t, promptBrief, fake.requests[0]["messages"].([]any)[0].(map[string]any)["content"])
+	assert.Equal(t, promptBrief+"\n\n"+promptCitations, fake.requests[0]["messages"].([]any)[0].(map[string]any)["content"])
 	user := fake.requests[0]["messages"].([]any)[1].(map[string]any)["content"]
 	assert.Equal(t, `{"date":"2026-10-19","segments":[{"text":"привет"}]}`, user, "транскрипт уходит компактным JSON")
 }
@@ -112,7 +113,7 @@ func TestSummaryMapReduce(t *testing.T) {
 		models: `{"data":[{"id":"m","max_model_len":` + jsonInt(window) + `}]}`,
 		answer: func(system, user string) string {
 			if system == promptMap {
-				return "часть"
+				return "часть [00:01:02]"
 			}
 			return "итог: " + user
 		},
@@ -129,7 +130,10 @@ func TestSummaryMapReduce(t *testing.T) {
 	assert.True(t, summary.Chunked)
 	assert.True(t, strings.HasPrefix(summary.Content, "итог: --- Часть 1 из "))
 	assert.Greater(t, len(fake.requests), 2)
-	assert.Equal(t, promptInterview, fake.requests[len(fake.requests)-1]["messages"].([]any)[0].(map[string]any)["content"])
+	finalInstruction := fake.requests[len(fake.requests)-1]["messages"].([]any)[0].(map[string]any)["content"].(string)
+	assert.Equal(t, promptInterview+"\n\n"+strings.Replace(promptCitations, "Время бери только из поля start реплик транскрипта", "Время бери только из таймкодов промежуточных саммари", 1), finalInstruction)
+	assert.Contains(t, summary.Content, "часть [00:01:02]")
+	assert.Contains(t, promptMap, "Сохраняй таймкоды [ЧЧ:ММ:СС] реплик у каждого решения, задачи, цитаты и факта — они понадобятся при финальной сборке.")
 	for _, request := range fake.requests[:len(fake.requests)-1] {
 		assert.Equal(t, promptMap, request["messages"].([]any)[0].(map[string]any)["content"])
 		user := request["messages"].([]any)[1].(map[string]any)["content"].(string)
@@ -160,6 +164,7 @@ func TestTopic(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Планирование релиза", topic)
 	assert.EqualValues(t, 128, fake.requests[0]["max_tokens"])
+	assert.Equal(t, promptTopic, fake.requests[0]["messages"].([]any)[0].(map[string]any)["content"])
 
 	answer = "две\nстроки"
 	_, err = server.client.Topic(context.Background(), config, "текст")
@@ -188,6 +193,77 @@ func TestSummaryBudgetUsesTemplateLength(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.chunked, summary.Chunked)
 		final := fake.requests[len(fake.requests)-1]
-		require.Equal(t, tc.prompt, final["messages"].([]any)[0].(map[string]any)["content"])
+		require.True(t, strings.HasPrefix(final["messages"].([]any)[0].(map[string]any)["content"].(string), tc.prompt+"\n\nПосле каждого ключевого решения"))
 	}
+}
+
+func TestSummaryBudgetIncludesCitations(t *testing.T) {
+	prompt := "Моя инструкция"
+	transcript := []byte(`{"segments":[{"start":"00:01:00","end":"00:01:10","text":"` + strings.Repeat("я", 3000) + `"}]}`)
+	window := outputReserve + estimateTokens(string(transcript)) + estimateTokens(prompt+"\n\n"+promptCitations)
+	for _, margin := range []int{0, -1} {
+		fake := &fakeLLM{
+			models: `{"data":[{"id":"m","max_model_len":` + jsonInt(window+margin) + `}]}`,
+			answer: func(_, _ string) string { return "Факт [00:01:05]" },
+		}
+		server := fake.server(t)
+		summary, err := server.client.Summary(t.Context(), Config{URL: server.URL, Model: "m", APIKey: "key"}, transcript, prompt)
+		require.NoError(t, err)
+		assert.Equal(t, margin < 0, summary.Chunked)
+	}
+}
+
+func TestSummaryNormalizesCitations(t *testing.T) {
+	for _, window := range []int{100000, outputReserve + estimateTokens(promptMap) + 20} {
+		fake := &fakeLLM{
+			models: `{"data":[{"id":"m","max_model_len":` + jsonInt(window) + `}]}`,
+			answer: func(_, _ string) string {
+				return "Факт [01:02] [00:01:20]. Задача [00:02:15]. Нет [00:10:00]. [00:01:20](url)"
+			},
+		}
+		server := fake.server(t)
+		transcript := []byte(`{"segments":[{"start":"00:01:02","end":"00:01:30"},{"start":"00:02:00","end":"00:02:10"}]}`)
+		summary, err := server.client.Summary(t.Context(), Config{URL: server.URL, Model: "m", APIKey: "key"}, transcript, promptMain)
+		require.NoError(t, err)
+		assert.Equal(t, window < 100000, summary.Chunked)
+		assert.Equal(t, "Факт [00:01:02]. Задача [00:02:00]. Нет. [00:01:20](url)", summary.Content)
+	}
+}
+
+func TestSummaryLeavesUnreadableSegmentTimes(t *testing.T) {
+	content := "Факт [1:20] [00:99:00]"
+	fake := &fakeLLM{models: `{"data":[]}`, answer: func(_, _ string) string { return content }}
+	server := fake.server(t)
+	for _, transcript := range []string{`{}`, `{"segments":[]}`, `{"segments":"broken"}`, `{"segments":[{"start":10,"end":20}]}`, `{"segments":[{"text":"привет"}]}`} {
+		summary, err := server.client.Summary(t.Context(), Config{URL: server.URL, Model: "m", APIKey: "key"}, []byte(transcript), promptMain)
+		require.NoError(t, err)
+		assert.Equal(t, content, summary.Content)
+	}
+}
+
+func TestSummaryKeepsStoredTemplates(t *testing.T) {
+	store := NewTemplates(t.TempDir(), nil)
+	_, err := store.Update("brief", "Мой краткий", "Моя краткая инструкция")
+	require.NoError(t, err)
+	_, err = store.Create("Мой шаблон", "Моя инструкция")
+	require.NoError(t, err)
+	before, err := os.ReadFile(store.path)
+	require.NoError(t, err)
+	list, err := store.List()
+	require.NoError(t, err)
+	fake := &fakeLLM{models: `{"data":[]}`, answer: func(_, _ string) string { return "Итоги" }}
+	server := fake.server(t)
+	for _, template := range list.Templates {
+		_, err := server.client.Summary(t.Context(), Config{URL: server.URL, Model: "m", APIKey: "key"}, []byte(`{"segments":[]}`), template.Prompt)
+		require.NoError(t, err)
+		request := fake.requests[len(fake.requests)-1]
+		assert.Equal(t, template.Prompt+"\n\n"+promptCitations, request["messages"].([]any)[0].(map[string]any)["content"])
+		assert.NotContains(t, template.Prompt, "После каждого ключевого решения")
+	}
+	after, err := os.ReadFile(store.path)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
+	reloaded, err := store.List()
+	require.NoError(t, err)
+	assert.Equal(t, list, reloaded)
 }

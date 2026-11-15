@@ -1468,12 +1468,12 @@ describe("session actions", () => {
     sessions[0].createdAt = new Date(2026, 9, 15, 9, 7).toISOString();
     render();
     const copy = control(".session-copy");
-    expect(copy.title).toBe("Скопировать для агента");
+    expect(copy.title).toBe("Скопировать ссылку на созвон");
     expect(copy.getAttribute("aria-label")).toBe(copy.title);
     copy.click();
     await vi.advanceTimersByTimeAsync(0);
     expect(writeText).toHaveBeenCalledExactlyOnceWith(
-      `Созвон Rechiv «${title || "Без названия"}», 15.10.2026 09:07, id: s1`,
+      `Созвон Rechiv «${title || "Без названия"}», 15.10.2026 09:07 — http://rechiv.localhost:9876/transcript.html?sessionId=s1`,
     );
     const feedback = control(".session-copy-feedback");
     expect(feedback.getAttribute("aria-live")).toBe("polite");
@@ -1484,7 +1484,7 @@ describe("session actions", () => {
     expect(feedback.textContent).toBe("Скопировано");
     await vi.advanceTimersByTimeAsync(1);
     expect(feedback.textContent).toBe("");
-    expect(copy.title).toBe("Скопировать для агента");
+    expect(copy.title).toBe("Скопировать ссылку на созвон");
   });
 
   it("reports clipboard errors and allows retry", async () => {

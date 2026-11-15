@@ -53,6 +53,7 @@ func NewTemplates(dataDir string, logger *log.Logger) *Templates {
 	if logger == nil {
 		logger = log.Default()
 	}
+
 	return &Templates{path: filepath.Join(dataDir, "summary_templates.json"), logger: logger}
 }
 
@@ -70,31 +71,39 @@ func validateTemplate(name, prompt string) (templateText, error) {
 	if n := utf8.RuneCountInString(text.Name); n < 1 || n > 80 {
 		return text, fmt.Errorf("%w: название должно содержать от 1 до 80 символов", ErrInvalidTemplate)
 	}
+
 	if n := utf8.RuneCountInString(text.Prompt); n < 1 || n > 20000 {
 		return text, fmt.Errorf("%w: инструкция должна содержать от 1 до 20000 символов", ErrInvalidTemplate)
 	}
+
 	return text, nil
 }
 
 func (s *Templates) loadLocked() (templateFile, error) {
 	state := templateFile{DefaultID: DefaultTemplateID, BuiltIn: map[string]templateText{}, Custom: []SummaryTemplate{}}
+
 	raw, err := os.ReadFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return state, nil
 	}
+
 	if err != nil {
 		return state, err
 	}
+
 	if err := json.Unmarshal(raw, &state); err != nil {
 		return state, err
 	}
+
 	if strings.TrimSpace(string(raw)) == "null" {
 		return state, errors.New("Файл шаблонов повреждён")
 	}
+
 	originals := map[string]bool{}
 	for _, t := range builtInTemplates() {
 		originals[t.ID] = true
 	}
+
 	for id, t := range state.BuiltIn {
 		if !originals[id] {
 			return state, errors.New("Неизвестный встроенный шаблон")
@@ -105,9 +114,11 @@ func (s *Templates) loadLocked() (templateFile, error) {
 		}
 		state.BuiltIn[id] = value
 	}
+
 	if len(state.Custom) > 50 {
 		return state, fmt.Errorf("%w: можно создать не больше 50 своих шаблонов", ErrInvalidTemplate)
 	}
+
 	seen := map[string]bool{}
 	for i, t := range state.Custom {
 		suffix := strings.TrimPrefix(t.ID, "custom-")
@@ -121,9 +132,11 @@ func (s *Templates) loadLocked() (templateFile, error) {
 		state.Custom[i] = SummaryTemplate{ID: t.ID, Name: value.Name, Prompt: value.Prompt}
 		seen[t.ID] = true
 	}
+
 	if state.BuiltIn == nil {
 		state.BuiltIn = map[string]templateText{}
 	}
+
 	return state, nil
 }
 
@@ -136,10 +149,12 @@ func (state templateFile) view() TemplateList {
 			t.Name, t.Prompt = changed.Name, changed.Prompt
 		}
 	}
+
 	list.Templates = append(list.Templates, state.Custom...)
 	if _, ok := list.find(list.DefaultID); !ok {
 		list.DefaultID = DefaultTemplateID
 	}
+
 	return list
 }
 
@@ -149,16 +164,19 @@ func (list TemplateList) find(id string) (SummaryTemplate, bool) {
 			return t, true
 		}
 	}
+
 	return SummaryTemplate{}, false
 }
 
 func (s *Templates) List() (TemplateList, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	state, err := s.loadLocked()
 	if err != nil {
 		return TemplateList{}, err
 	}
+
 	return state.view(), nil
 }
 
@@ -168,17 +186,20 @@ func (s *Templates) Resolve(explicitID, folderID string) (SummaryTemplate, error
 		s.logger.Printf("summary templates: %v; используется %s", err, DefaultTemplateID)
 		return builtInTemplates()[0], nil
 	}
+
 	if explicitID != "" {
 		if t, ok := list.find(explicitID); ok {
 			return t, nil
 		}
 		return SummaryTemplate{}, ErrTemplateNotFound
 	}
+
 	for _, id := range []string{folderID, list.DefaultID, DefaultTemplateID} {
 		if t, ok := list.find(id); ok {
 			return t, nil
 		}
 	}
+
 	return builtInTemplates()[0], nil
 }
 
@@ -187,38 +208,47 @@ func (s *Templates) saveLocked(state templateFile) error {
 	if err != nil {
 		return err
 	}
+
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
+
 	file, err := os.CreateTemp(filepath.Dir(s.path), ".summary_templates-*.tmp")
 	if err != nil {
 		return err
 	}
+
 	defer os.Remove(file.Name())
 	if _, err := file.Write(raw); err != nil {
 		file.Close()
 		return err
 	}
+
 	if err := file.Close(); err != nil {
 		return err
 	}
+
 	return os.Rename(file.Name(), s.path)
 }
 
 func (s *Templates) Create(name, prompt string) (SummaryTemplate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	value, err := validateTemplate(name, prompt)
 	if err != nil {
 		return SummaryTemplate{}, err
 	}
+
 	state, err := s.loadLocked()
 	if err != nil {
 		return SummaryTemplate{}, err
 	}
+
 	if len(state.Custom) >= 50 {
 		return SummaryTemplate{}, fmt.Errorf("%w: можно создать не больше 50 своих шаблонов", ErrInvalidTemplate)
 	}
+
 	var id string
 	for {
 		var random [16]byte
@@ -230,26 +260,32 @@ func (s *Templates) Create(name, prompt string) (SummaryTemplate, error) {
 			break
 		}
 	}
+
 	t := SummaryTemplate{ID: id, Name: value.Name, Prompt: value.Prompt}
 	state.Custom = append(state.Custom, t)
+
 	return t, s.saveLocked(state)
 }
 
 func (s *Templates) Update(id, name, prompt string) (SummaryTemplate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	state, err := s.loadLocked()
 	if err != nil {
 		return SummaryTemplate{}, err
 	}
+
 	t, ok := state.view().find(id)
 	if !ok {
 		return SummaryTemplate{}, ErrTemplateNotFound
 	}
+
 	value, err := validateTemplate(name, prompt)
 	if err != nil {
 		return SummaryTemplate{}, err
 	}
+
 	t.Name, t.Prompt = value.Name, value.Prompt
 	if t.BuiltIn {
 		for _, original := range builtInTemplates() {
@@ -269,20 +305,24 @@ func (s *Templates) Update(id, name, prompt string) (SummaryTemplate, error) {
 			}
 		}
 	}
+
 	return t, s.saveLocked(state)
 }
 
 func (s *Templates) Delete(id string) (SummaryTemplate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	state, err := s.loadLocked()
 	if err != nil {
 		return SummaryTemplate{}, err
 	}
+
 	t, ok := state.view().find(id)
 	if !ok {
 		return SummaryTemplate{}, ErrTemplateNotFound
 	}
+
 	if t.BuiltIn {
 		delete(state.BuiltIn, id)
 		t, _ = state.view().find(id)
@@ -297,19 +337,24 @@ func (s *Templates) Delete(id string) (SummaryTemplate, error) {
 			state.DefaultID = DefaultTemplateID
 		}
 	}
+
 	return t, s.saveLocked(state)
 }
 
 func (s *Templates) SetDefault(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
 	state, err := s.loadLocked()
 	if err != nil {
 		return err
 	}
+
 	if _, ok := state.view().find(id); !ok {
 		return ErrTemplateNotFound
 	}
+
 	state.DefaultID = id
+
 	return s.saveLocked(state)
 }
