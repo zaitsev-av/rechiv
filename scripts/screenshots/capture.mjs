@@ -25,7 +25,8 @@ const shots = [
     path: `/transcript.html?sessionId=${sessionId}`,
     ready: "#segments .segment",
     action: `document.querySelector('[data-tab="summary"]').click()`,
-    after: "#summary-content:not(.hidden) h1",
+    after: "#summary-content:not(.hidden) .summary-cite",
+    hover: "#summary-content .summary-cite",
   },
   {
     name: "onboarding",
@@ -107,6 +108,22 @@ async function waitFor(send, session, selector) {
   throw new Error(`не дождался ${selector}`);
 }
 
+async function hoverPoint(send, session, selector) {
+  if (!selector) return { x: 0, y: 0 };
+  const { result } = await send(
+    "Runtime.evaluate",
+    {
+      expression: `(() => {
+        const box = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      })()`,
+      returnByValue: true,
+    },
+    session,
+  );
+  return result.value;
+}
+
 const { browser, profile, endpoint } = launch();
 try {
   const { socket, send } = await connect(await endpoint);
@@ -125,6 +142,8 @@ try {
     }
     // Шрифты и переходы тем.
     await sleep(800);
+    await send("Input.dispatchMouseEvent", { type: "mouseMoved", ...(await hoverPoint(send, page, shot.hover)) }, page);
+    await sleep(300);
     const { data } = await send("Page.captureScreenshot", { format: "png" }, page);
     const file = join(outDir, `${shot.name}-${theme}.png`);
     writeFileSync(file, Buffer.from(data, "base64"));

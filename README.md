@@ -58,6 +58,8 @@ Supported platforms are Yandex Telemost (`telemost.yandex.ru`), WB Stream
 - transcript editing and export;
 - summaries via a configurable OpenAI-compatible LLM API: on demand or automatically
   for a folder, with manual editing; generation continues even if you close the page;
+- summary templates: four built-in ones and your own, with a separate choice for each folder;
+- links from the summary to transcript lines, to check what a statement is based on;
 - call titles from a folder template, with a topic from the LLM;
 - an MCP server so agents can read recordings;
 - light and dark themes, three palettes;
@@ -115,6 +117,12 @@ Folder settings (the settings button in the folder header) offer a title templat
 
 With an LLM connected, `{topic}` adds a short Russian call topic after the transcript is ready; until then, the title omits the topic and its separators. Folder settings can also enable automatic summaries. The desktop app makes one attempt after the transcript is ready, preserves existing summaries (including manual edits), resumes unfinished processing after a restart, and the extension reports the result in the ready notification; summaries can still be generated manually on the transcript page. Without a connected LLM the topic chip and summary toggle are disabled, while saved folder values are preserved.
 
+### Summaries
+
+A summary is written from a template: the full instruction for the LLM. The built-in templates are “Work call”, “Brief”, “One-on-one” and “Interview”. In “Settings → Templates” you can edit them, create your own and choose the default one; an edited built-in template can be restored to its original text. A folder can have its own template, used for automatic summaries and offered first when you generate one manually. You can also pick a template on the “Summary” tab before generating or regenerating.
+
+Rechiv asks the LLM to put the time of the source line next to decisions, tasks, quotes and important facts. Hover over the time to preview the line; click it to open the transcript at that point. Times that do not match the transcript are removed, but a link can still point to a neighbouring line, so check important statements. Summaries made before this feature have no links until you regenerate them.
+
 ## How it works
 
 ```mermaid
@@ -157,7 +165,8 @@ The `folder` filter matches part of a folder path (including parent names) (case
 as `folder` and the full path as `folderPath`.
 
 - `rechiv_list_calls` — find a call by date, title, participant or `folder`;
-- `rechiv_get_summary` — read the summary on its own;
+- `rechiv_get_summary` — read the summary on its own; `[HH:MM:SS]` marks in it point to
+  transcript lines;
 - `rechiv_get_transcript` — get a fragment by `HH:MM:SS` timestamps or
   `offset`/`limit` (up to 200 segments, continue with `next_offset`);
 - `rechiv_search` — find text ignoring case and ё/е; every match contains the call's
