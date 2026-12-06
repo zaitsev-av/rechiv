@@ -72,9 +72,9 @@ A ready build for macOS on Apple Silicon is in
 `Rechiv-<version>-arm64.dmg` and drag `Rechiv.app` to Applications. A `.sha256` file
 next to it lets you verify the download.
 
-The app is signed without a Developer ID, so on first launch macOS warns that it cannot
-verify the developer. Open it via the context menu → “Open” or allow it in
-“System Settings → Privacy & Security”.
+The app is signed without a Developer ID, so on first launch macOS blocks it with a warning
+that it cannot verify the app. Click “Done”, then open “System Settings → Privacy & Security”
+and click “Open Anyway” (or run `xattr -dr com.apple.quarantine /Applications/Rechiv.app`).
 
 For Linux x86-64 the same page has `Rechiv-<version>-linux-x86_64.tar.gz`. It needs glibc 2.35 or
 newer: Ubuntu 22.04+, Debian 12+, Fedora 36+. Unpack the archive anywhere and run `./rechiv` from
@@ -178,6 +178,7 @@ an external provider.
 
 ## Limitations
 
+- speech recognition (GigaAM v3) and the user interface currently support Russian only;
 - only Chromium browsers (Manifest V3) are supported; the extension is installed unpacked
   in developer mode;
 - participant names depend on the platform's DOM and signalling; in Telemost all other
@@ -193,10 +194,10 @@ an external provider.
 
 ## FAQ
 
-**macOS refuses to open the app: “cannot verify the developer”.**
-The build is signed without a Developer ID. Open `Rechiv.app` via the context menu → “Open”
-or allow it in “System Settings → Privacy & Security”. If that does not help:
-`xattr -dr com.apple.quarantine /Applications/Rechiv.app`.
+**macOS refuses to open the app: “Rechiv” Not Opened.**
+The build is signed without a Developer ID. Click “Done”, open
+“System Settings → Privacy & Security”, scroll to Security and click “Open Anyway”.
+If that does not help: `xattr -dr com.apple.quarantine /Applications/Rechiv.app`.
 
 **The Rechiv menu has no “Start recording”.**
 The item appears while a call tab is open and the extension is connected. Check that the
